@@ -376,15 +376,23 @@ def tail_loop(w: JournalWatcher, journal: Path, stop: Callable[[], bool] = lambd
 def ctl_status(service: str, state_dir: Path) -> tuple[dict[str, Any] | None, str | None]:
     env = dict(os.environ, AMS_STATE_DIR=str(state_dir))
     try:
-        out = subprocess.run(
-            [sys.executable, "-m", "ams", "ctl", "status", service],
+        proc = subprocess.run(
+            [sys.executable, "-m", "ams", "ctl", "status"],
             capture_output=True,
             text=True,
             timeout=120,
             env=env,
-        ).stdout
-        return json.loads(out)["services"][service], None
-    except Exception as e:  # any failure is a report, not a crash
+        )
+        if proc.returncode != 0:
+            return None, f"ams ctl status failed: {proc.stderr.strip()[-300:]}"
+        services = json.loads(proc.stdout).get("services", {})
+        # A health list can outlive a removed service declaration. That is a stale
+        # observation target, not a failed AMS query: do not emit a false outage.
+        if service not in services:
+            log.info("health poll skipped retired or unknown service %s", service)
+            return None, None
+        return services[service], None
+    except Exception as e:  # an actual query failure is still a report, not a crash
         return None, f"{type(e).__name__}: {e}"
 
 

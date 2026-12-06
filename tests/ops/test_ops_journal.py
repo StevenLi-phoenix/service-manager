@@ -213,6 +213,40 @@ def test_state_is_the_same_file_format_so_the_swap_keeps_what_ga_watch_knew(orac
     assert set(json.loads(Path(oracle.STATE).read_text())) >= {"sig"}
 
 
+def test_ctl_status_reads_all_services_and_skips_retired_ids(monkeypatch, tmp_path):
+    import ams.ops.journal as journal
+
+    calls = []
+    payload = json.dumps(
+        {"ok": True, "services": {"intake": {"status": "running", "healthy": True}}}
+    )
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return type("Result", (), {"returncode": 0, "stdout": payload, "stderr": ""})()
+
+    monkeypatch.setattr(journal.subprocess, "run", run)
+    active, active_error = journal.ctl_status("intake", tmp_path)
+    retired, retired_error = journal.ctl_status("disk-watch", tmp_path)
+
+    assert calls == [[journal.sys.executable, "-m", "ams", "ctl", "status"]] * 2
+    assert active == {"status": "running", "healthy": True} and active_error is None
+    assert retired is None and retired_error is None
+
+
+def test_ctl_status_reports_a_real_query_error(monkeypatch, tmp_path):
+    import ams.ops.journal as journal
+
+    def run(argv, **kwargs):
+        return type(
+            "Result", (), {"returncode": 1, "stdout": "", "stderr": "control socket failed"}
+        )()
+
+    monkeypatch.setattr(journal.subprocess, "run", run)
+    status, error = journal.ctl_status("intake", tmp_path)
+    assert status is None and error == "ams ctl status failed: control socket failed"
+
+
 def test_health_poll_reports_down_and_restart_and_is_quiet_when_steady(tmp_path):
     out = []
     now = [10_000.0]

@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `ams watch journal` polls the complete AMS status once and safely skips health-list IDs absent from the current service set, instead of treating a retired service as a status-query failure. Real status command failures remain reported.
+
 ### Added
 
 - **Escalation 确认**：新记录带 `id`，保留调用方给定的 ID；旧记录不补造 ID，仍显示为未确认。
