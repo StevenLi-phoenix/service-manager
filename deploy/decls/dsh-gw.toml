@@ -8,3 +8,8 @@ container = "dsh-gw"
 
 [exec]
 argv = []
+
+[stop]
+# Refuse stop/restart while an owner turn is running (ported from service-ops `busy`).
+# The script is deploy/decls/dsh-gw-idle.sh, installed at this path on openwrt-1.
+pre = ["/mnt/data/service-manager/hooks/dsh-gw-idle.sh"]
