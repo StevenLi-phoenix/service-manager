@@ -34,7 +34,13 @@ CREATE TABLE IF NOT EXISTS sink_sent (sink TEXT NOT NULL, seq INTEGER NOT NULL, 
 ";
 
 pub fn create(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(SCHEMA)
+    db.execute_batch(SCHEMA)?;
+    // v2: conditions remember the rule selector they were opened under (see `rules::selector`).
+    let has_selector: bool = db.query_row("SELECT COUNT(*) FROM pragma_table_info('alert_conditions') WHERE name = 'selector'", [], |r| r.get::<_, i64>(0))? > 0;
+    if !has_selector {
+        db.execute_batch("ALTER TABLE alert_conditions ADD COLUMN selector TEXT")?;
+    }
+    Ok(())
 }
 
 /// Alert history entries are kept one year (architecture §7.2).

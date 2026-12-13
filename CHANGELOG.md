@@ -30,6 +30,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- 2026-12-13 00:34 — Alerts resolve (`alert.resolved`, `reason: rule_changed`) and pending conditions clear when a rule is removed, its selector changes or its matchers stop covering the series, on hub start and on fresh frames.
 - 2026-12-12 23:53 — Frame columns without labels deserialize again (`Series.labels` defaults to empty).
 - 2026-12-12 23:20 — Stopping a container no longer reports a false `healthy→unhealthy` health change.
 - 2026-12-12 23:20 — macOS interface metrics read names and IPv4 presence from one routing-socket dump (7.5 ms → under 1 ms per sample on mini).

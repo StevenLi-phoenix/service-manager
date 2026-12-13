@@ -540,3 +540,145 @@ fn engine_is_send_and_answers_maintenance_queries() {
     assert!(!e.is_silenced(&db, &[("node", "mini")], T0 + 31 * M), "expired");
     assert!(!e.is_silenced(&db, &[("node", "mini")], T0 - M), "not started");
 }
+
+const DISK_RULES_WIDE: &str = r#"
+[[rule]]
+id = "disk-used-90"
+alert = "disk-full"
+kind = "threshold"
+severity = "warning"
+metric = "node.fs.used_bytes"
+divide_by = "node.fs.size_bytes"
+op = ">"
+value = 0.9
+resolve_value = 0.88
+
+[[rule]]
+id = "disk-avail-low"
+alert = "disk-full"
+kind = "threshold"
+severity = "warning"
+metric = "node.fs.avail_bytes"
+op = "<"
+value = 5e9
+for = "2m"
+resolve_value = 6e9
+"#;
+
+fn narrowed_disk_rules() -> Vec<Rule> {
+    rule(&DISK_RULES_WIDE.replace("op = \"<\"", "labels = { node = \"mini\" }\nop = \"<\""))
+}
+
+fn disk(e: &mut AlertEngine, db: &Connection, node: &str, mount: &str, t: i64, used_pct: f64, avail: f64) -> Vec<Event> {
+    let l: &[(&str, &str)] = &[("mount", mount)];
+    frame(e, db, node, t, &[("node.fs.size_bytes", l, 100e9), ("node.fs.used_bytes", l, used_pct * 1e9), ("node.fs.avail_bytes", l, avail)])
+}
+
+#[test]
+fn narrowed_rules_resolve_stale_conditions_on_open() {
+    let db = db();
+    let mut e = engine(&db, rule(DISK_RULES_WIDE));
+    let mut out = Vec::new();
+    for i in 0..=15 {
+        let t = T0 + i * 10 * S;
+        out.extend(disk(&mut e, &db, "openwrt", "/", t, 95.0, 1e9)); // both rules fire
+        out.extend(disk(&mut e, &db, "phm", "/boot", t, 50.0, 0.5e9)); // only disk-avail-low
+        if i >= 12 {
+            out.extend(disk(&mut e, &db, "server", "/boot", t, 8.0, 0.9e9)); // pending at restart
+        }
+    }
+    out.extend(e.tick_at(&db, T0 + 150 * S));
+    out.extend(e.tick_at(&db, T0 + 180 * S));
+    assert_eq!(only(&out, "alert.fired").len(), 2, "{:?}", types(&out));
+    let list = e.list_at(&db, T0 + 180 * S);
+    let states: Vec<(String, String)> = list.as_array().unwrap().iter().map(|a| (a["labels"]["node"].as_str().unwrap().to_string(), a["state"].as_str().unwrap().to_string())).collect();
+    assert!(states.contains(&("server".into(), "pending".into())), "{states:?}");
+    let openwrt_fp = fingerprint("disk-full", &vec![("mount".into(), "/".into()), ("node".into(), "openwrt".into())]);
+    assert_eq!(e.alerts[&openwrt_fp].members.len(), 2, "openwrt / alert has two firing conditions");
+    drop(e);
+
+    // reopen with disk-avail-low scoped to mini (the live rehearsal's change)
+    let t1 = T0 + 10 * M;
+    let mut e = AlertEngine::with_rules(&db, narrowed_disk_rules(), t1, false).unwrap();
+    let out = e.tick_at(&db, t1);
+    assert_eq!(types(&out), vec!["alert.resolved"], "only phm /boot resolves: openwrt / still has disk-used-90");
+    assert_eq!(out[0].node.as_deref(), Some("phm"));
+    assert_eq!(out[0].data["reason"], "rule_changed");
+    let list = e.list_at(&db, t1);
+    let arr = list.as_array().unwrap();
+    assert!(!arr.iter().any(|a| a["state"] == "pending"), "server /boot pending state cleared silently");
+    let ow = arr.iter().find(|a| a["fingerprint"] == json!(openwrt_fp)).unwrap();
+    assert_eq!(ow["state"], "firing");
+    assert_eq!(ow["rules"], json!(["disk-used-90"]));
+    let left: i64 = db.query_row("SELECT COUNT(*) FROM alert_conditions WHERE rule_id = 'disk-avail-low'", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0, "stale condition rows deleted");
+    // fresh frames: nothing comes back; openwrt resolves normally once its last condition clears
+    let mut out = Vec::new();
+    for i in 1..=3 {
+        out.extend(disk(&mut e, &db, "phm", "/boot", t1 + i * 10 * S, 50.0, 0.5e9));
+        out.extend(disk(&mut e, &db, "server", "/boot", t1 + i * 10 * S, 8.0, 0.9e9));
+        out.extend(disk(&mut e, &db, "openwrt", "/", t1 + i * 10 * S, 95.0, 1e9));
+    }
+    out.extend(e.tick_at(&db, t1 + M));
+    assert!(out.is_empty(), "{:?}", types(&out));
+    let out = disk(&mut e, &db, "openwrt", "/", t1 + 2 * M, 50.0, 1e9);
+    assert_eq!(types(&out), vec!["resource.recovered", "alert.resolved"]);
+    assert_eq!(out[1].data["reason"], "cleared");
+}
+
+#[test]
+fn selector_change_resolves_on_open() {
+    let db = db();
+    let mut e = engine(&db, rule(DISK_RULES_WIDE));
+    for i in 0..=2 {
+        disk(&mut e, &db, "openwrt", "/", T0 + i * 10 * S, 95.0, 50e9);
+    }
+    assert_eq!(only(&e.tick_at(&db, T0 + 60 * S), "alert.fired").len(), 1);
+    drop(e);
+    let moved = DISK_RULES_WIDE.replace("metric = \"node.fs.used_bytes\"", "metric = \"node.fs.inodes_used\"");
+    let mut e = AlertEngine::with_rules(&db, rule(&moved), T0 + 2 * M, false).unwrap();
+    let out = e.tick_at(&db, T0 + 2 * M);
+    assert_eq!(types(&out), vec!["alert.resolved"]);
+    assert_eq!(out[0].data["reason"], "rule_changed");
+}
+
+#[test]
+fn uncovered_conditions_resolve_when_frames_arrive() {
+    // Rules change only on open, which already drops stale conditions; this covers the frame path
+    // for a condition that slipped through (e.g. a row written by an older binary).
+    let db = db();
+    let mut e = engine(&db, narrowed_disk_rules());
+    let labels: Labels = vec![("mount".into(), "/boot".into()), ("node".into(), "phm".into())];
+    let key = cond_key("disk-avail-low", &labels);
+    let c = Cond { rule_id: "disk-avail-low".into(), selector: None, labels: labels.clone(), state: CondState::Firing, since: T0, resolve_since: None, value: Some(1.0), trigger: None, delayed: false };
+    e.conds.insert(key.clone(), c);
+    let mut out = Vec::new();
+    e.refresh_alert(&db, "disk-full", &labels, T0, None, false, &mut out);
+    out.extend(e.tick_at(&db, T0 + 30 * S));
+    assert_eq!(types(&out), vec!["alert.fired"]);
+    let out = disk(&mut e, &db, "phm", "/boot", T0 + M, 50.0, 0.5e9);
+    assert_eq!(types(&out), vec!["alert.resolved"]);
+    assert_eq!(out[0].data["reason"], "rule_changed");
+    assert!(!e.conds.contains_key(&key));
+}
+
+#[test]
+fn old_condition_rows_migrate() {
+    // hub.db from before the selector column: the column is added and old rows still load.
+    let db = db();
+    db.execute_batch(
+        "CREATE TABLE alert_conditions (key TEXT PRIMARY KEY, rule_id TEXT NOT NULL, labels TEXT NOT NULL, state TEXT NOT NULL,
+           since INTEGER NOT NULL, resolve_since INTEGER, value REAL, trigger TEXT, delayed INTEGER NOT NULL DEFAULT 0);",
+    )
+    .unwrap();
+    let labels: Labels = vec![("node".into(), "mini".into()), ("service".into(), "asr".into())];
+    db.execute(
+        "INSERT INTO alert_conditions (key, rule_id, labels, state, since) VALUES (?1, 'health-failed', ?2, 'pending', ?3)",
+        params![cond_key("health-failed", &labels), labels_json(&labels).to_string(), T0],
+    )
+    .unwrap();
+    let e = engine(&db, rules::defaults());
+    assert_eq!(e.conds.len(), 1);
+    let sel: Option<String> = db.query_row("SELECT selector FROM alert_conditions", [], |r| r.get(0)).unwrap();
+    assert_eq!(sel.as_deref(), Some("event_state:health.failed|health.recovered"));
+}

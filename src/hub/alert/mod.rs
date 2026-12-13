@@ -41,6 +41,9 @@ const DELAYED_MS: i64 = 60 * rules::SECOND;
 const RESOLVED_LIST_MS: i64 = 24 * rules::HOUR;
 const RESOLVED_KEEP_MS: i64 = 7 * 24 * rules::HOUR;
 const PRUNE_EVERY_MS: i64 = rules::HOUR;
+/// `alert.resolved` `data.reason`: the condition cleared, or the rules changed under it.
+const RESOLVED_CLEARED: &str = "cleared";
+const RESOLVED_RULE_CHANGED: &str = "rule_changed";
 pub const SOURCE: &str = "/service-manager/hub/alert";
 
 type Labels = Vec<(String, String)>;
@@ -101,6 +104,8 @@ enum CondState {
 #[derive(Debug, Clone)]
 struct Cond {
     rule_id: String,
+    /// `Rule::selector()` when the condition opened (`None` for rows written before it was stored).
+    selector: Option<String>,
     labels: Labels,
     state: CondState,
     since: i64,
@@ -213,19 +218,34 @@ impl AlertEngine {
 
     fn load(&mut self, db: &Connection, now: i64) -> rusqlite::Result<()> {
         // conditions
-        let mut st = db.prepare("SELECT key, rule_id, labels, state, since, resolve_since, value, trigger, delayed FROM alert_conditions")?;
-        let rows: Vec<(String, String, String, String, i64, Option<i64>, Option<f64>, Option<String>, i64)> =
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?.collect::<Result<_, _>>()?;
+        type CondRow = (String, String, String, String, i64, Option<i64>, Option<f64>, Option<String>, i64, Option<String>);
+        let mut st = db.prepare("SELECT key, rule_id, labels, state, since, resolve_since, value, trigger, delayed, selector FROM alert_conditions")?;
+        let rows: Vec<CondRow> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)))?
+            .collect::<Result<_, _>>()?;
         drop(st);
-        for (key, rule_id, labels, state, since, resolve_since, value, trigger, delayed) in rows {
-            if self.rule_idx(&rule_id).is_none() {
+        for (key, rule_id, labels, state, since, resolve_since, value, trigger, delayed, selector) in rows {
+            let labels = labels_from_json(&labels);
+            // A condition survives a reload only if its rule still exists, still watches the same
+            // thing, and its matchers / group_by still cover the label set. Otherwise it is dropped:
+            // pending ones silently, firing ones resolve their alert below with reason `rule_changed`.
+            let why = match self.rule_idx(&rule_id).map(|i| &self.rules[i]) {
+                None => Some("rule removed".to_string()),
+                Some(r) if selector.as_deref().is_some_and(|s| s != r.selector()) => Some(format!("selector changed to {}", r.selector())),
+                Some(r) if !r.covers(&labels) => Some("matchers no longer cover the labels".to_string()),
+                Some(_) => None,
+            };
+            if let Some(why) = why {
                 db.execute("DELETE FROM alert_conditions WHERE key = ?1", [&key])?;
-                crate::log!(INFO, "alert", "dropped condition of removed rule {rule_id}");
+                crate::log!(INFO, "alert", "dropped {state} condition {rule_id} {}: {why}", show(&labels));
                 continue;
             }
             let state = if state == "firing" { CondState::Firing } else { CondState::Pending };
             let trigger = trigger.and_then(|t| serde_json::from_str(&t).ok());
-            self.conds.insert(key, Cond { rule_id, labels: labels_from_json(&labels), state, since, resolve_since, value, trigger, delayed: delayed != 0 });
+            let selector = selector.or_else(|| self.rule_idx(&rule_id).map(|i| self.rules[i].selector()));
+            let c = Cond { rule_id, selector, labels, state, since, resolve_since, value, trigger, delayed: delayed != 0 };
+            Self::save_cond(db, &key, &c);
+            self.conds.insert(key, c);
         }
         // alerts
         let mut st = db.prepare(
@@ -259,11 +279,21 @@ impl AlertEngine {
         for a in alerts {
             self.alerts.insert(a.fp.clone(), a);
         }
-        // Firing alerts whose conditions are gone (rule removed or edited away) resolve now.
-        let stale: Vec<(String, Labels)> = self.alerts.values().filter(|a| a.firing).map(|a| (a.name.clone(), a.labels.clone())).collect();
+        // Re-derive every alert from the surviving conditions: a firing alert left without firing
+        // members (rule removed, narrowed, moved to another alert name) resolves with reason
+        // `rule_changed`; one that keeps any firing member stays firing (severity = remaining max).
+        // A firing condition whose rule now names another alert opens that alert.
+        let mut keys: Vec<(String, Labels)> = self.alerts.values().filter(|a| a.firing).map(|a| (a.name.clone(), a.labels.clone())).collect();
+        for c in self.conds.values().filter(|c| c.state == CondState::Firing) {
+            if let Some(i) = self.rule_idx(&c.rule_id) {
+                keys.push((self.rules[i].alert.clone(), c.labels.clone()));
+            }
+        }
+        keys.sort();
+        keys.dedup();
         let mut out = Vec::new();
-        for (name, labels) in stale {
-            self.refresh_alert(db, &name, &labels, now, None, false, &mut out);
+        for (name, labels) in keys {
+            self.refresh_alert_why(db, &name, &labels, now, None, false, RESOLVED_RULE_CHANGED, &mut out);
         }
         self.outbox.extend(out);
         // absence watch list: restart the clock for every known key (hub downtime is not silence)
@@ -289,8 +319,8 @@ impl AlertEngine {
 
     fn save_cond(db: &Connection, key: &str, c: &Cond) {
         let r = db.execute(
-            "INSERT OR REPLACE INTO alert_conditions (key, rule_id, labels, state, since, resolve_since, value, trigger, delayed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT OR REPLACE INTO alert_conditions (key, rule_id, labels, state, since, resolve_since, value, trigger, delayed, selector)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 key,
                 c.rule_id,
@@ -300,7 +330,8 @@ impl AlertEngine {
                 c.resolve_since,
                 c.value.filter(|v| v.is_finite()),
                 c.trigger.as_ref().map(|t| t.to_string()),
-                c.delayed as i64
+                c.delayed as i64,
+                c.selector
             ],
         );
         if let Err(e) = r {
@@ -383,7 +414,7 @@ impl AlertEngine {
                             continue; // already open: a repeat of the same state, not a new alert
                         }
                         let state = if now - ev_ms >= *for_ms { CondState::Firing } else { CondState::Pending };
-                        let c = Cond { rule_id: rule.id.clone(), labels: labels.clone(), state, since: ev_ms, resolve_since: None, value: None, trigger: Some(trig.clone()), delayed };
+                        let c = Cond { selector: Some(rule.selector()), rule_id: rule.id.clone(), labels: labels.clone(), state, since: ev_ms, resolve_since: None, value: None, trigger: Some(trig.clone()), delayed };
                         Self::save_cond(db, &key, &c);
                         self.conds.insert(key, c);
                         if state == CondState::Firing {
@@ -408,7 +439,7 @@ impl AlertEngine {
                     if let Some(c) = self.conds.get_mut(&key) {
                         c.value = Some(n as f64);
                     } else if n >= *count as i64 {
-                        let c = Cond { rule_id: rule.id.clone(), labels: labels.clone(), state: CondState::Firing, since: ev_ms, resolve_since: None, value: Some(n as f64), trigger: Some(trig.clone()), delayed };
+                        let c = Cond { selector: Some(rule.selector()), rule_id: rule.id.clone(), labels: labels.clone(), state: CondState::Firing, since: ev_ms, resolve_since: None, value: Some(n as f64), trigger: Some(trig.clone()), delayed };
                         Self::save_cond(db, &key, &c);
                         self.conds.insert(key, c);
                         self.refresh_alert(db, &rule.alert, &labels, now, Some(trig.clone()), delayed, &mut out);
@@ -491,6 +522,17 @@ impl AlertEngine {
                     }
                 });
                 if !ok {
+                    // A condition left over for a series the rule no longer selects (rules narrowed
+                    // after it opened) would otherwise sit pending/firing forever.
+                    if !self.conds.is_empty() {
+                        let mut labels: Labels = c.labels.clone();
+                        labels.push(("node".into(), node.into()));
+                        labels.sort();
+                        let key = cond_key(&self.rules[ri].id, &labels);
+                        if self.conds.contains_key(&key) {
+                            self.drop_condition(db, &key, ts, &mut out);
+                        }
+                    }
                     continue;
                 }
                 let v = match &t.divide_by {
@@ -546,7 +588,7 @@ impl AlertEngine {
         let state = self.conds.get(&key).map(|c| c.state);
         match state {
             None if cond_true => {
-                let c = Cond { rule_id: rule.id.clone(), labels: labels.clone(), state: CondState::Pending, since: ts, resolve_since: None, value: Some(fire_v), trigger: None, delayed: false };
+                let c = Cond { selector: Some(rule.selector()), rule_id: rule.id.clone(), labels: labels.clone(), state: CondState::Pending, since: ts, resolve_since: None, value: Some(fire_v), trigger: None, delayed: false };
                 self.conds.insert(key.clone(), c);
                 if t.for_ms == 0 {
                     self.fire_threshold(db, &rule, &key, fire_v, ts, out);
@@ -623,11 +665,31 @@ impl AlertEngine {
         self.refresh_alert(db, &rule.alert, &labels, ts, Some(trig), false, out);
     }
 
+    /// Drops a condition its rule no longer covers: pending silently, firing resolves the alert
+    /// (if no other member keeps it firing) with reason `rule_changed`.
+    fn drop_condition(&mut self, db: &Connection, key: &str, now: i64, out: &mut Vec<Event>) {
+        let Some(c) = self.conds.remove(key) else { return };
+        Self::delete_cond(db, key);
+        crate::log!(INFO, "alert", "dropped {:?} condition {} {}: no longer covered by the rule", c.state, c.rule_id, show(&c.labels));
+        if c.state == CondState::Firing
+            && let Some(i) = self.rule_idx(&c.rule_id)
+        {
+            let alert = self.rules[i].alert.clone();
+            self.refresh_alert_why(db, &alert, &c.labels, now, None, false, RESOLVED_RULE_CHANGED, out);
+        }
+    }
+
     // ---- alert layer -----------------------------------------------------------------------
 
     /// Recomputes the alert (name, labels) from its member conditions.
     #[allow(clippy::too_many_arguments)]
     fn refresh_alert(&mut self, db: &Connection, name: &str, labels: &Labels, now: i64, trigger: Option<Value>, delayed: bool, out: &mut Vec<Event>) {
+        self.refresh_alert_why(db, name, labels, now, trigger, delayed, RESOLVED_CLEARED, out)
+    }
+
+    /// `refresh_alert` with the reason recorded if this resolves the alert (`data.reason`).
+    #[allow(clippy::too_many_arguments)]
+    fn refresh_alert_why(&mut self, db: &Connection, name: &str, labels: &Labels, now: i64, trigger: Option<Value>, delayed: bool, reason: &str, out: &mut Vec<Event>) {
         let fp = fingerprint(name, labels);
         let mut best: Option<(Severity, usize, Option<f64>)> = None;
         let mut members = Vec::new();
@@ -696,9 +758,9 @@ impl AlertEngine {
                 a.resolved_at = Some(now);
                 a.due_since = None;
                 Self::save_alert(db, a);
-                store::history(db, &fp, now, "resolved", Some(a.severity.as_i64()), &json!({"trigger": trigger}));
+                store::history(db, &fp, now, "resolved", Some(a.severity.as_i64()), &json!({"trigger": trigger, "reason": reason}));
                 let notified = a.last_notified_at.is_some();
-                crate::log!(INFO, "alert", "{name} resolved {} (fp {fp}{})", show(labels), if notified { "" } else { ", never notified: no alert.resolved" });
+                crate::log!(INFO, "alert", "{name} resolved {} ({reason}, fp {fp}{})", show(labels), if notified { "" } else { ", never notified: no alert.resolved" });
                 // A resolve is announced only for an alert that was announced (closes the loop even if a
                 // silence started in between); one that resolved inside group_wait or while silenced stays quiet.
                 if notified {
@@ -708,6 +770,7 @@ impl AlertEngine {
                     ev.correlationid = Some(a.fp.clone());
                     let mut d = alert_json(&a);
                     d["resolved_by"] = trigger.unwrap_or(Value::Null);
+                    d["reason"] = json!(reason);
                     d["duration_s"] = json!((now - a.started_at) / 1000);
                     ev.data = d;
                     out.push(ev);
@@ -765,7 +828,7 @@ impl AlertEngine {
             }
             let key = cond_key(&rule.id, &labels);
             if now - last >= for_ms && !self.conds.contains_key(&key) {
-                let c = Cond { rule_id: rule.id.clone(), labels: labels.clone(), state: CondState::Firing, since: last, resolve_since: None, value: Some(((now - last) / 1000) as f64), trigger: None, delayed: false };
+                let c = Cond { selector: Some(rule.selector()), rule_id: rule.id.clone(), labels: labels.clone(), state: CondState::Firing, since: last, resolve_since: None, value: Some(((now - last) / 1000) as f64), trigger: None, delayed: false };
                 Self::save_cond(db, &key, &c);
                 self.conds.insert(key, c);
                 self.refresh_alert(db, &rule.alert, &labels, now, None, false, &mut out);

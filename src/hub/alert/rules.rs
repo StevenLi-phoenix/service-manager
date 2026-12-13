@@ -137,6 +137,32 @@ impl Rule {
             RuleKind::Absence { .. } => "absence",
         }
     }
+
+    /// What the rule watches, independent of thresholds and durations. A condition opened under a
+    /// different selector (another metric, other event types) no longer belongs to this rule.
+    /// Changing only `value`, `for`, severity or summary keeps existing conditions.
+    pub fn selector(&self) -> String {
+        match &self.kind {
+            RuleKind::Threshold(t) => format!("threshold:{}/{}", t.metric, t.divide_by.as_deref().unwrap_or("")),
+            RuleKind::EventCount { types, .. } => format!("event_count:{}", types.join(",")),
+            RuleKind::EventState { open, resolve, .. } => format!("event_state:{}|{}", open.join(","), resolve.join(",")),
+            RuleKind::Absence { target: AbsenceTarget::Frames, .. } => "absence:frames".into(),
+            RuleKind::Absence { target: AbsenceTarget::Events(t), .. } => format!("absence:events:{}", t.join(",")),
+        }
+    }
+
+    /// Could this rule produce a condition with these labels? Threshold: every matcher matches
+    /// (`node` against the node label) and the label set has a node. Event and absence rules: every
+    /// label is one of the rule's `group_by` fields (`data.<key>` → `<key>`).
+    pub fn covers(&self, labels: &[(String, String)]) -> bool {
+        let get = |k: &str| labels.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str());
+        match &self.kind {
+            RuleKind::Threshold(t) => get("node").is_some() && t.matchers.iter().all(|(k, pat)| get(k).is_some_and(|v| glob(pat, v))),
+            RuleKind::EventCount { group_by, .. } | RuleKind::EventState { group_by, .. } | RuleKind::Absence { group_by, .. } => {
+                labels.iter().all(|(k, _)| group_by.iter().any(|g| g.strip_prefix("data.").unwrap_or(g) == k))
+            }
+        }
+    }
 }
 
 /// `*` matches any run of characters (including dots); everything else is literal.
