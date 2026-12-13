@@ -28,6 +28,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- 2026-12-12 23:21 — After the cutover AMS stays stopped; its code, declarations, launcher and FDA grant are kept for 14 days only for rollback, then deleted and revoked.
 - 2026-12-12 22:31 — service-manager itself is the signed TCC/FDA host: granted once at `~/srv/bin/service-manager`, services inherit as children of `service-manager launch`; tcc-host retires after the cutover.
 - 2026-12-12 22:31 — Everything is managed by service-manager ("k8s, not so fancy"): mini at the cutover, server's DSH compose project and openwrt's services in Phase 2; phm undecided.
 - 2026-12-12 22:31 — No auto-repair: unhealthy services only raise events; DSH does repairs later through the CLI. service-ops retires and DSH switches to the CLI.

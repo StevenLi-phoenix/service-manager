@@ -9,7 +9,7 @@
 - **切换前做到行为对齐。** AMS、两份 ams-watch、intake、journal-gate、service-ops 在 mini 上做的每一件事，都在 service-manager 里有对应物或明确退役，并在切换前逐条验证（§2）。
 - **切换前完整预演。** hub 和四个节点的 agent 先以只读方式上线（纯增量，不影响 AMS 和任何服务），告警只写本地日志，跑 24–48 h；切换脚本先在 mini 上用替身服务（测试标签）完整走一遍，包括回退。
 - **切换由脚本执行、逐个过健康门禁。** 某个服务过不了门禁，就单独退回 AMS，其余继续切；现场修只针对这一个服务。
-- **保留一键回退 14 天。** AMS 的 plist、声明、tcc-host 启动器与 allowlist 原样留着，`service-manager cutover-from-ams --rollback` 恢复原状。
+- **AMS 切换后即停用，代码保留 14 天。** 切换完成时 AMS 全部停止、LaunchAgent 卸载，14 天内不再运行，也不和 service-manager 并行。AMS 的代码、plist、声明、secret、tcc-host 启动器、allowlist 与它的 FDA 授权原样留在磁盘上，`service-manager cutover-from-ams --rollback` 可一键恢复。
 - **service-manager 自己是 TCC/FDA 宿主。** 安装时给 `~/srv/bin/service-manager` 授一次 FDA，服务全部继承；升级不需要重新授权（[architecture.md §2.3](./architecture.md#23-tccfdaservice-manager-自己是授权宿主仅-macos)）。tcc-host 启动器在切换后退役。
 
 mini 上的"dsh-runtime → 单账号"迁移由另一个会话进行：AMS 在切换前仍需要一个有 FDA 的 tcc-host 启动器，`~/single-account-finish.sh` 对 AMS 启动器的处理只需撑到切换为止。
@@ -97,7 +97,7 @@ mini 上的"dsh-runtime → 单账号"迁移由另一个会话进行：AMS 在�
 - `kill -9` agent：服务继续运行，重启计数不变；agent 重启后状态自动对上。
 - 在用户确认的时间窗重启 mini：所有服务由 launchd 带回，不依赖 service-manager agent。
 - mini 的管理面常驻内存比切换前少 ≥ 200 MB（前后各测一次）。
-- 14 天后无回退需要：删除 AMS 存档的 plist、声明、tcc-host 启动器与 allowlist；AMS 仓库归档。
+- 14 天后无回退需要：删除 AMS 存档的代码、plist、声明、secret、tcc-host 启动器与 allowlist，撤销启动器的 FDA 授权（用户本人在系统设置里操作）；AMS 仓库归档。
 
 ### Phase 2 — Linux 与 OpenWrt 上的托管
 
@@ -150,7 +150,7 @@ Rust 约 9–10k 行（测试另计）：macOS 采集 ~1k、Linux/OpenWrt 采集
 | 名字 | 一律写全称 `service-manager`，不用缩写 |
 | 定位 | 不花哨的 k8s：声明式、显式指定节点、任何节点都能部署；不做调度、跨节点迁移和自动修复 |
 | TCC/FDA | service-manager 自己是授权宿主：授一次给 `~/srv/bin/service-manager`，服务继承，升级不重新授权；tcc-host 切换后退役 |
-| 迁移方式 | 直接切换，切换前预演，保留 14 天一键回退 |
+| 迁移方式 | 直接切换，切换前预演；切换后 AMS 停用，代码保留 14 天供一键回退 |
 | hub 放哪 | NY 的 openwrt（N1）；数据在其 USB 盘 `/mnt/llmgw-data/service-manager/`；phm 做 hub 看门狗 |
 | 托管范围 | 全部由 service-manager 托管：mini 在切换时；server 的 DSH compose 项目与 openwrt 的服务在 Phase 2；phm 待定 |
 | 修复 | service-manager 不自动修复，状态变化只作为事件交出；以后由 DSH 订阅事件、经 CLI 修复 |
