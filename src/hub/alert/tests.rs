@@ -523,3 +523,20 @@ fn alert_events_do_not_feed_rules() {
     assert!(e.on_event_at(&db, &x, T0).is_empty());
     assert!(e.tick_at(&db, T0 + M).is_empty());
 }
+
+#[test]
+fn engine_is_send_and_answers_maintenance_queries() {
+    fn is_send<T: Send>() {}
+    is_send::<AlertEngine>();
+    let db = db();
+    let mut e = engine(&db, rules::defaults());
+    e.silence_add_at(&db, &json!({"node": "mini", "duration": "30m", "reason": "cutover"}), T0).unwrap();
+    e.silence_add_at(&db, &json!({"node": "server", "service": "dsh", "duration": "30m", "reason": "upgrade"}), T0).unwrap();
+    e.silence_add_at(&db, &json!({"rule": "cpu-high", "duration": "30m", "reason": "load test"}), T0).unwrap();
+    assert!(e.is_silenced(&db, &[("node", "mini"), ("service", "asr")], T0 + M));
+    assert!(e.is_silenced(&db, &[("node", "server"), ("service", "dsh")], T0 + M));
+    assert!(!e.is_silenced(&db, &[("node", "server"), ("service", "other")], T0 + M));
+    assert!(!e.is_silenced(&db, &[("node", "phm")], T0 + M), "a rule-only silence is not a maintenance window");
+    assert!(!e.is_silenced(&db, &[("node", "mini")], T0 + 31 * M), "expired");
+    assert!(!e.is_silenced(&db, &[("node", "mini")], T0 - M), "not started");
+}

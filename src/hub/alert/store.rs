@@ -82,6 +82,11 @@ impl Silence {
             _ => labels.iter().any(|(lk, lv)| lk == k && glob(v, lv)),
         })
     }
+    /// For an arbitrary label set (e.g. an operation on node/service): every matcher's key must be
+    /// among the labels and match; `rule`/`fingerprint`/`type` silences only apply if given as labels.
+    pub fn matches_labels(&self, labels: &[(&str, &str)]) -> bool {
+        self.matchers.iter().all(|(k, v)| labels.iter().any(|(lk, lv)| lk == k && glob(v, lv)))
+    }
     /// For a plain event passed through by a sink: only `node`, `service` and `type` matchers apply;
     /// a silence with any other matcher does not silence raw events.
     pub fn matches_event(&self, ev: &Event) -> bool {

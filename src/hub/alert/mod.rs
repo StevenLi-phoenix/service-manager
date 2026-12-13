@@ -915,6 +915,13 @@ impl AlertEngine {
         Ok(s.json(now))
     }
 
+    /// Is an operation on these labels (e.g. `[("node", "mini"), ("service", "asr")]`) inside an
+    /// active silence (maintenance window)? A silence applies when each of its matchers names one of
+    /// the given labels and matches it, so a `node=mini` silence covers every service on mini.
+    pub fn is_silenced(&self, db: &rusqlite::Connection, labels: &[(&str, &str)], now_ms: i64) -> bool {
+        store::active_silences(db, now_ms).iter().any(|s| s.matches_labels(labels))
+    }
+
     pub fn silence_list(&self, db: &rusqlite::Connection) -> serde_json::Value {
         let now = now_ms();
         Value::Array(store::silences(db).iter().filter(|s| s.expires_at > now).map(|s| s.json(now)).collect())
