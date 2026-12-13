@@ -113,7 +113,7 @@ mini 上的"dsh-runtime → 单账号"迁移由另一个会话进行：AMS 在�
 
 ### Phase 3 — 界面、导出、分发、更多节点
 
-做什么：浏览器界面（[architecture.md §11](./architecture.md#11-管理界面)）、可选 `/metrics` 导出、`service-manager upgrade`（下载并校验发布产物，macOS 上保持签名身份与安装路径不变）、UptimeFlare 经 webhook 接入、完整基准报告；可选节点 racknerd、pi（aarch64 musl）、n8（NVIDIA 经 `nvidia-smi`）。Windows laptop 不在目标平台内，继续用 `warn` → `/escalate`。
+做什么：浏览器界面（[architecture.md §11](./architecture.md#11-管理界面)）、可选 `/metrics` 导出、`service-manager upgrade`（下载并校验发布产物，macOS 上保持签名身份与安装路径不变）、UptimeFlare 经 webhook 接入、完整基准报告；可选节点 racknerd、pi（aarch64 musl）、n8（NVIDIA 经 `nvidia-smi`）。Windows 机器（laptop、n8）按有没有 Docker 定：有 Docker 就在它的 WSL 发行版里跑 Linux agent（x86_64 musl，systemd 或开机任务拉起），经 Docker 的 socket 管理容器，节点名用主机名；没有 Docker 就不管，只用 `warn` → `/escalate`。不出 Windows 原生二进制。
 
 验收：
 
@@ -151,6 +151,7 @@ Rust 约 9–10k 行（测试另计）：macOS 采集 ~1k、Linux/OpenWrt 采集
 | 定位 | 不花哨的 k8s：声明式、显式指定节点、任何节点都能部署；不做调度、跨节点迁移和自动修复 |
 | TCC/FDA | service-manager 自己是授权宿主：授一次给 `~/srv/bin/service-manager`，服务继承，升级不重新授权；tcc-host 切换后退役 |
 | 迁移方式 | 直接切换，切换前预演；切换后 AMS 停用，代码保留 14 天供一键回退 |
+| Windows 机器 | 有 Docker 才管：agent 跑在 WSL 里管容器；没有 Docker 只发 `warn` |
 | hub 放哪 | NY 的 openwrt（N1）；数据在其 eMMC 数据分区 `/mnt/mmcblk2p4/service-manager/`（不放 USB 盘，约 4.5 GB）；phm 做 hub 看门狗 |
 | 托管范围 | 全部由 service-manager 托管：mini 在切换时；server 的 DSH compose 项目与 openwrt 的服务在 Phase 2；phm 待定 |
 | 修复 | service-manager 不自动修复，状态变化只作为事件交出；以后由 DSH 订阅事件、经 CLI 修复 |

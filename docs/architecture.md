@@ -335,7 +335,7 @@ CREATE TABLE sink_cursors (sink TEXT PRIMARY KEY, seq INTEGER);
 | `tailscale` | 每个 agent | 本机与对端在线状态；节点应广播的 Tailscale Services（如 `svc:bili`）缺失时产生 `node.tailscale_service_missing` 事件 |
 | `prometheus` | 任意 agent | 抓取文本格式端点里白名单内的序列 |
 | `webhook` | hub | 外部生产者推送事件（应用业务事件、UptimeFlare 等），按 token 限定类型前缀 |
-| `escalate` | hub | 兼容 `warn` 的 `POST /escalate`，转成 `external.warn` 事件；Windows laptop、n8 等不跑 agent 的机器继续用 |
+| `escalate` | hub | 兼容 `warn` 的 `POST /escalate`，转成 `external.warn` 事件；不跑 agent 的机器（没有 Docker 的 Windows 机器等）继续用 |
 
 日志门禁移植 AMS 的 `LogGate`：原因签名折叠数字、id、时间戳；只在原因**新出现**、**沉寂 12 h 后复发**、**抖动**（1 h 内 5 次，最多每 6 h 一条）时产生事件，其余只计数。每服务的原因表有上限（LRU 1000）。日志文件的变化用 kqueue `EVFILT_VNODE`（macOS）/ inotify（Linux）唤醒，不可用时退化为 2 s 一次 `stat`。
 
