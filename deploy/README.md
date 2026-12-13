@@ -109,3 +109,7 @@ shasum -a 256 target/*/release/service-manager target/release/service-manager
 7. **14 天后**（`cutover.json` 的 `supervisor.delete_after`）：无回退需要时，删除 AMS 的代码、`~/srv/.ams-cutover-archive/` 里的 plist、AMS 声明与 secret、tcc-host 启动器与 allowlist；用户在系统设置里撤销启动器的 FDA；AMS 仓库归档。
 
 `--offline`：hub 不可用时，切换工具自己写 `launch.json` 与 plist 并 `launchctl bootstrap`，健康门禁照常在本机探测；事后用 `service-manager apply -f ~/.local/state/service-manager/imported-ams/services` 把声明交给 hub。`--skip-check codesign|fda|controller|ports` 只在确知原因时用，会记在输出里。
+
+## 从 agent 改名迁移
+
+三个安装脚本在装 controller 前清掉改名前的旧产物（只认这几个确切名字）：macOS 的 LaunchAgent `app.lishuyu.service-manager.agent`（`controller install` 也会做），Linux 的 `service-manager-agent.service` 与 `/etc/default/service-manager-agent`，openwrt 的 `/etc/init.d/service-manager-agent` 与状态目录 `/mnt/mmcblk2p4/service-manager/agent`（改名为 `…/controller`）；状态目录里的 `agent.toml` 改名为 `controller.toml`。新版本不读旧名字，hub 与所有节点同一窗口升级。
