@@ -905,6 +905,7 @@ async fn wait_result(h: &H, id: i64, wait: Duration) -> Result<Option<db::Comman
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Enqueue, wait for the agent's answer (up to `wait`), and turn it into an Outcome.
 async fn run_command(h: &H, node: &str, body: CommandBody, service: Option<&str>, op: &str, by: &str, audit: bool, wait: Duration) -> Result<Outcome, ApiErr> {
     let kind = serde_json::to_value(&body).ok().and_then(|v| v.get("kind")?.as_str().map(String::from)).unwrap_or_default();
@@ -1030,7 +1031,7 @@ async fn apply(State(h): State<H>, headers: HeaderMap, Query(q): Q, body: Bytes)
         if !a.deploy(&s.id) {
             return Err(deny(&format!("deploy:{}", s.id)));
         }
-        Decl::Service(s)
+        Decl::Service(Box::new(s))
     } else {
         let n: NodeSpec = serde_json::from_value(v).map_err(|e| err(400, format!("node declaration: {e}")))?;
         if !valid_id(&n.node) {

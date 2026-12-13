@@ -817,7 +817,7 @@ impl Inner {
             cmds.push(self.enqueue(old, CommandBody::RemoveService { id: id.clone() }, Some(op), by, APPLY_TTL_MS, now)?);
         }
         let body = match decl {
-            Decl::Service(spec) => CommandBody::ApplyService { spec, revision: rev },
+            Decl::Service(spec) => CommandBody::ApplyService { spec: *spec, revision: rev },
             Decl::Node(spec) => CommandBody::ApplyNode { spec, revision: rev },
         };
         cmds.push(self.enqueue(&node, body, Some(op), by, APPLY_TTL_MS, now)?);
@@ -866,7 +866,7 @@ impl Inner {
 }
 
 pub enum Decl {
-    Service(ServiceSpec),
+    Service(Box<ServiceSpec>),
     Node(NodeSpec),
 }
 
@@ -919,6 +919,85 @@ mod tests {
         let mut d = Vec::new();
         json_diff("", &Value::Null, &json!(1), &mut d);
         assert_eq!(d[0]["path"], ".");
+    }
+
+    fn tmp_inner(name: &str) -> (Inner, PathBuf) {
+        let d = std::env::temp_dir().join(format!("sm-hub-core-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        (Inner::open(&d, None).unwrap(), d)
+    }
+
+    fn hello(node: &str, clock: i64) -> Hello {
+        Hello {
+            protocol: PROTOCOL_VERSION,
+            node: node.into(),
+            agent_version: "t".into(),
+            platform: crate::model::proto::Platform { os: "linux".into(), os_version: "6".into(), arch: "x".into() },
+            capabilities: vec![],
+            boot_time: 1,
+            clock_ms: clock,
+        }
+    }
+
+    fn types(i: &Inner) -> Vec<String> {
+        db::events_query(&i.db, &db::EventFilter { after: Some(0), limit: 100, ..Default::default() })
+            .unwrap()
+            .into_iter()
+            .map(|(_, j)| serde_json::from_str::<Value>(&j).unwrap()["type"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn offline_after_60s_and_back() {
+        let (mut i, d) = tmp_inner("offline");
+        let t = crate::util::now_ms();
+        i.hello(hello("n1", t), t).unwrap();
+        assert_eq!(i.tick(t + OFFLINE_AFTER_MS).unwrap().0, 0);
+        assert_eq!(i.tick(t + OFFLINE_AFTER_MS + 1).unwrap().0, 1);
+        assert_eq!(i.nodes["n1"].state, "offline");
+        assert_eq!(i.tick(t + 2 * OFFLINE_AFTER_MS).unwrap().0, 0, "offline is reported once");
+        let p = Push { node: "n1".into(), batch: 1, frames: vec![], events: vec![], snapshot: None, replay: false };
+        i.push(p, t + 3 * OFFLINE_AFTER_MS).unwrap();
+        assert_eq!(types(&i), vec!["node.online", "node.offline", "node.online"]);
+        // Clock skew and reboot on the next hello.
+        let mut h = hello("n1", t + 3 * OFFLINE_AFTER_MS + 5_000);
+        h.boot_time = 2;
+        i.hello(h, t + 3 * OFFLINE_AFTER_MS).unwrap();
+        assert_eq!(types(&i)[3..], ["node.rebooted", "node.clock_skew"]);
+        drop(i);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn late_frames_rebuild_closed_rollups() {
+        let (mut i, d) = tmp_inner("late");
+        let cols = vec![crate::collect::Series { name: "x".into(), labels: vec![], unit: "1".into(), kind: crate::collect::Kind::Gauge }];
+        let base = 1_800_000_000_000i64 - 1_800_000_000_000i64.rem_euclid(3_600_000);
+        let wf = |ts: i64, v: f32, c: bool| crate::model::proto::WireFrame { ts_ms: ts, schema_hash: 1, columns: c.then(|| cols.clone()), values: vec![Some(v)] };
+        let push = |frames, replay| Push { node: "n".into(), batch: 1, frames, events: vec![], snapshot: None, replay };
+        // Live: bucket 0 gets 1.0 at +0 s and +20 s; bucket 1 (5 min) starts → bucket 0 is written.
+        i.push(push(vec![wf(base, 1.0, true), wf(base + 20_000, 1.0, false), wf(base + 300_000, 5.0, false)], false), base).unwrap();
+        i.flush().unwrap();
+        let nid = i.node_id_if_known("n").unwrap();
+        assert_eq!(i.frames.query(nid, "x", base, base + 1, Tier::M5).unwrap(), vec![(base, Some(1.0))]);
+        // Replay: a frame for the closed bucket 0 arrives late; the bucket is recomputed.
+        i.push(push(vec![wf(base + 10_000, 4.0, false)], true), base).unwrap();
+        i.flush().unwrap();
+        assert_eq!(i.frames.query(nid, "x", base, base + 1, Tier::M5).unwrap(), vec![(base, Some(2.0))]);
+        // The open bucket keeps accumulating and is right when it closes.
+        i.push(push(vec![wf(base + 310_000, 7.0, false), wf(base + 600_000, 0.0, false)], false), base).unwrap();
+        i.flush().unwrap();
+        assert_eq!(i.frames.query(nid, "x", base + 300_000, base + 300_001, Tier::M5).unwrap(), vec![(base + 300_000, Some(6.0))]);
+        drop(i);
+        // After a restart the open 5-minute bucket (600 000) is rebuilt from raw frames.
+        let mut i = Inner::open(&d, None).unwrap();
+        i.push(push(vec![wf(base + 610_000, 2.0, false), wf(base + 900_000, 0.0, false)], false), base).unwrap();
+        i.flush().unwrap();
+        let nid = i.node_id_if_known("n").unwrap();
+        assert_eq!(i.frames.query(nid, "x", base + 600_000, base + 600_001, Tier::M5).unwrap(), vec![(base + 600_000, Some(1.0))]);
+        drop(i);
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
