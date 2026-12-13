@@ -11,11 +11,18 @@ All notable changes to this project are documented here. The format follows [Kee
 - 2026-12-12 23:06 — `launch` enforces the stop timeout on the whole process group and kills a previous run's leftovers before starting; launchd SIGKILLs only the main process.
 - 2026-12-12 23:06 — Node collectors for macOS (Mach, sysctl, routing socket, IOKit) and Linux/OpenWrt (procfs, sysfs), with counter-to-rate reset detection, NaN for missing values and a capability list.
 - 2026-12-12 23:06 — Hub frame store in SQLite with 5 min / 1 h rollups and retention, plus `dev sim-storage` for the capacity experiment.
+- 2026-12-12 23:20 — Docker thin client (API version negotiation, events stream), reconciler that reports missed transitions once, and cgroup v2 reader; `dev docker` commands and an on-demand CI experiment.
+- 2026-12-12 23:20 — Phase 0 evidence: build sizes and signing, collector cost on five hosts, Docker on the CI runner and dockerd's footprint on the N1, TCC baseline and `launch` footprint on mini.
 - 2026-12-12 23:06 — Phase 0 evidence: launchd semantics (`docs/evidence/phase0-launchd.md`).
 - 2026-12-12 21:53 — Architecture assessment of AMS and the hosts (`docs/assessment.md`).
 - 2026-12-12 21:53 — Target architecture for `service-manager agent` / `hub` / `launch`, with ams as the TCC/FDA host (`docs/architecture.md`).
 - 2026-12-12 21:53 — Cutover plan from AMS: parity checklist, rehearsal, rollback, phases with acceptance criteria, benchmark methods, open decisions (`docs/plan.md`).
 - 2026-12-12 21:53 — Read-only host surveys of mini, server, phm and the NY OpenWrt router (`docs/survey/`) and platform research with sources (`docs/research/`).
+
+### Fixed
+
+- 2026-12-12 23:20 — Stopping a container no longer reports a false `healthy→unhealthy` health change.
+- 2026-12-12 23:20 — macOS interface metrics read names and IPv4 presence from one routing-socket dump (7.5 ms → under 1 ms per sample on mini).
 
 ### Changed
 

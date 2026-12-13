@@ -94,7 +94,9 @@ impl Reconciler {
                 if set(&new.started_at) && new.started_at != p.started_at {
                     push(self, "service.started", new.started_at.clone(), json!({"started_at": new.started_at, "running": new.running}));
                 }
-                if new.health != p.health && !new.health.is_empty() {
+                // Docker marks a stopped container's health "unhealthy"; that is the exit
+                // (already reported above), not a health transition.
+                if new.health != p.health && !new.health.is_empty() && new.running {
                     push(self, "health.changed", format!("{}|{}", new.started_at, new.health), json!({"from": p.health, "to": new.health}));
                 }
             }
@@ -106,6 +108,7 @@ impl Reconciler {
     /// Containers no longer present after a full list.
     pub fn remove_missing(&mut self, present: &HashSet<String>) -> Vec<Value> {
         let gone: Vec<String> = self.known.keys().filter(|k| !present.contains(*k)).cloned().collect();
+        self.emitted.retain(|(id, _, _)| !gone.contains(id));
         gone.into_iter()
             .filter_map(|id| {
                 let s = self.known.remove(&id)?;
@@ -140,7 +143,18 @@ mod tests {
         r.known.insert("id1".into(), st("t4", "f3", 3, 3));
         assert!(r.observe("id1", st("t5", "f4", 4, 3)).is_empty());
         assert_eq!(r.suppressed_duplicates, 3);
+        // Stopping a healthy container: an exit, no health transition.
+        let mut healthy = st("t5", "f4", 4, 3);
+        healthy.health = "healthy".into();
+        r.known.insert("id1".into(), healthy.clone());
+        let mut stopped = healthy.clone();
+        stopped.running = false;
+        stopped.health = "unhealthy".into();
+        stopped.finished_at = "f5".into();
+        let kinds: Vec<_> = r.observe("id1", stopped).iter().map(|e| e["kind"].as_str().unwrap().to_string()).collect();
+        assert_eq!(kinds, ["service.exited"]);
         let gone = r.remove_missing(&HashSet::new());
         assert_eq!(gone[0]["kind"], "service.removed");
+        assert!(r.emitted.is_empty());
     }
 }

@@ -53,4 +53,11 @@
 
 1. 256 缓冲按所有事件类型计，container 过滤后实际只剩约 180 条（见 a）。
 2. dockerd 重启时退避未触发（socket 激活），需另测。
-3. 停止容器时出现 `healthy→unhealthy` 的伪健康变化。
+3. 停止容器时出现 `healthy→unhealthy` 的伪健康变化。**已修**（合并时）：对账只在容器运行时报告健康变化，停止只产生 `service.exited`；单元测试覆盖。
+
+## 对设计的影响
+
+- 断线后能补回的事件很少（全部类型共用 256 条），所以 architecture §5.3 "真相以对账为准"是必须的，不是兜底：重连后与每 60 s 对账，`RestartCount` 差值给出断线期间的重启次数，中间几次的退出码只能丢失（只保留最后一次）。
+- 健康变化按"容器正在运行"过滤后再进告警。
+- 退避重连在 Phase 1 补测：openwrt 上没有 socket 激活，停 dockerd 即可。
+- openwrt 部分（dockerd 在 N1 上的常驻开销与结论）见 [phase0-docker-openwrt.md](./phase0-docker-openwrt.md)。
