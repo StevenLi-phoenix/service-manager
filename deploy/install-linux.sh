@@ -53,9 +53,18 @@ log "installed $("$DEST" version) at $DEST"
 install -m 0644 "$HERE/systemd/service-manager-agent.service" "$UNIT"
 if [ ! -f "$ENVF" ]; then
 	umask 022
-	printf 'SM_NODE=%s\nSM_HUB=%s\nSERVICE_MANAGER_LOG=info\n' "$node" "$hub" >"$ENVF"
+	printf 'SERVICE_MANAGER_LOG=info\n' >"$ENVF"
 	log "wrote $ENVF"
 fi
+# agent.toml (node, hub) and the node token (stdin; empty stdin keeps an existing token).
+STATE=/var/lib/service-manager
+install -d -m 0700 "$STATE"
+if [ -t 0 ]; then
+	"$DEST" agent install --hub "$hub" --node "$node" --state "$STATE" --no-load </dev/null
+else
+	"$DEST" agent install --hub "$hub" --node "$node" --state "$STATE" --no-load
+fi
+[ -s "$STATE/token" ] || { echo "install-linux: no token in $STATE/token; pipe a node:$node token into this script" >&2; exit 1; }
 systemctl daemon-reload
 systemctl enable service-manager-agent.service >/dev/null
 systemctl restart service-manager-agent.service

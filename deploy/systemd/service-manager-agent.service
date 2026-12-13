@@ -12,7 +12,7 @@ After=network-online.target tailscaled.service docker.service
 Type=simple
 EnvironmentFile=/etc/default/service-manager-agent
 Environment=SERVICE_MANAGER_STATE_DIR=/var/lib/service-manager
-ExecStart=/usr/local/bin/service-manager agent --node ${SM_NODE} --hub ${SM_HUB}
+ExecStart=/usr/local/bin/service-manager agent --state /var/lib/service-manager
 Restart=always
 RestartSec=5
 StateDirectory=service-manager

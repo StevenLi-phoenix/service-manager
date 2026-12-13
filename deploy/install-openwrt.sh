@@ -59,6 +59,12 @@ for r in $(echo "$role" | tr ',' ' '); do
 	name="service-manager-$r"
 	mkdir -p "/mnt/llmgw-data/service-manager/$r"
 	chmod 700 "/mnt/llmgw-data/service-manager/$r"
+	if [ "$r" = agent ] && [ ! -s /mnt/llmgw-data/service-manager/agent/token ]; then
+		# The hub runs on this box: mint the node token locally and hand it straight to the agent.
+		"$DEST" hub token create --scope node:openwrt --name agent-openwrt --data /mnt/llmgw-data/service-manager/hub |
+			"$DEST" agent install --hub http://127.0.0.1:8790 --node openwrt --state /mnt/llmgw-data/service-manager/agent --no-load
+		log "agent token minted and agent.toml written"
+	fi
 	cp "$HERE/openwrt/$name.init" "/etc/init.d/$name.new"
 	chmod 755 "/etc/init.d/$name.new"
 	mv -f "/etc/init.d/$name.new" "/etc/init.d/$name"

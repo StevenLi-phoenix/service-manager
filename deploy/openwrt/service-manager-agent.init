@@ -21,7 +21,7 @@ start_service() {
 	mkdir -p "$STATE_DIR"
 	chmod 700 "$STATE_DIR"
 	procd_open_instance agent
-	procd_set_param command "$BIN" agent --node "$NODE" --hub "$HUB"
+	procd_set_param command "$BIN" agent --state "$STATE_DIR"
 	procd_set_param env SERVICE_MANAGER_STATE_DIR="$STATE_DIR" SERVICE_MANAGER_LOG=info
 	procd_set_param respawn 3600 5 0
 	procd_set_param stdout 1

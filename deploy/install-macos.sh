@@ -18,7 +18,6 @@ LABEL=app.lishuyu.service-manager.agent
 DEST_DIR="$HOME/srv/bin"
 DEST="$DEST_DIR/service-manager"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-TEMPLATE="$HERE/macos/$LABEL.plist"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
 from="" sha="" hub="http://100.114.202.12:8790" node="mini" agent=1
@@ -73,37 +72,23 @@ log "installed $("$DEST" version) at $DEST (was: $old)"
 
 [ "$agent" = 1 ] || exit 0
 
+# agent.toml, token (stdin; empty stdin keeps an existing token) and the LaunchAgent plist
+# (ProgramArguments [~/srv/bin/service-manager, agent]) come from `service-manager agent install`.
 uid="$(id -u)"
-ptmp="$(mktemp "$HOME/Library/LaunchAgents/.$LABEL.XXXXXX")"
-trap 'rm -f "$ptmp"' EXIT
-sed -e "s|__HOME__|$HOME|g" -e "s|__NODE__|$node|g" -e "s|__HUB__|$hub|g" "$TEMPLATE" >"$ptmp"
-plutil -lint "$ptmp" >/dev/null
-chmod 644 "$ptmp"
-changed=1
-if [ -f "$PLIST" ] && cmp -s "$ptmp" "$PLIST"; then
-	changed=0
-	rm -f "$ptmp"
+if [ -t 0 ]; then
+	"$DEST" agent install --hub "$hub" --node "$node" --bin "$DEST" --no-load </dev/null
 else
-	mv -f "$ptmp" "$PLIST"
+	"$DEST" agent install --hub "$hub" --node "$node" --bin "$DEST" --no-load
 fi
-trap - EXIT
-
+plutil -lint "$PLIST" >/dev/null
 if launchctl print "gui/$uid/$LABEL" >/dev/null 2>&1; then
-	if [ "$changed" = 1 ]; then
-		log "plist changed: reloading $LABEL"
-		launchctl bootout "gui/$uid/$LABEL" || true
-		for _ in $(seq 1 50); do
-			launchctl print "gui/$uid/$LABEL" >/dev/null 2>&1 || break
-			sleep 0.2
-		done
-		launchctl bootstrap "gui/$uid" "$PLIST"
-	else
-		log "restarting $LABEL on the new binary"
-		launchctl kickstart -k "gui/$uid/$LABEL"
-	fi
-else
-	launchctl enable "gui/$uid/$LABEL"
-	launchctl bootstrap "gui/$uid" "$PLIST"
-	log "bootstrapped $LABEL"
+	log "reloading $LABEL on the new binary"
+	launchctl bootout "gui/$uid/$LABEL" || true
+	for _ in $(seq 1 50); do
+		launchctl print "gui/$uid/$LABEL" >/dev/null 2>&1 || break
+		sleep 0.2
+	done
 fi
-log "check with: $DEST doctor"
+launchctl enable "gui/$uid/$LABEL"
+launchctl bootstrap "gui/$uid" "$PLIST"
+log "bootstrapped $LABEL; check with: $DEST doctor"
