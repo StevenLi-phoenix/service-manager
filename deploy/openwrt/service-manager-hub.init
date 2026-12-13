@@ -1,0 +1,35 @@
+#!/bin/sh /etc/rc.common
+# service-manager hub on openwrt (NY N1). procd respawns it; data lives on the USB disk.
+# Installed as /etc/init.d/service-manager-hub by deploy/install-openwrt.sh.
+# Check the flags against `service-manager hub --help` of the build you install.
+
+USE_PROCD=1
+START=95
+STOP=10
+
+BIN=/usr/bin/service-manager
+DATA_DIR=/mnt/llmgw-data/service-manager/hub
+PORT=8790
+TAILNET_IP=100.114.202.12
+# Rehearsal: alerts are only written to the local log. At cutover switch to "dsh,notify".
+SINKS=log
+
+start_service() {
+	if ! grep -q ' /mnt/llmgw-data ' /proc/mounts; then
+		logger -t service-manager-hub "USB data disk /mnt/llmgw-data is not mounted; not starting"
+		return 1
+	fi
+	mkdir -p "$DATA_DIR"
+	chmod 700 "$DATA_DIR"
+	procd_open_instance hub
+	procd_set_param command "$BIN" hub --data "$DATA_DIR" \
+		--listen "127.0.0.1:$PORT" --listen "$TAILNET_IP:$PORT" --sinks "$SINKS"
+	procd_set_param env SERVICE_MANAGER_STATE_DIR="$DATA_DIR" SERVICE_MANAGER_LOG=info
+	# threshold 3600 s, 5 s between restarts, retry forever (binding the tailnet IP fails
+	# until tailscaled is up after boot)
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param limits nofile="4096 4096"
+	procd_close_instance
+}
