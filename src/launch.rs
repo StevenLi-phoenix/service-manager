@@ -489,7 +489,9 @@ mod tests {
     #[test]
     fn program_resolution() {
         let s = spec(&["sh"]);
-        assert_eq!(resolve_program(&s).unwrap(), PathBuf::from("/bin/sh"));
+        // /bin/sh, or /usr/bin/sh first on usrmerged Linux.
+        let p = resolve_program(&s).unwrap();
+        assert!(p.ends_with("bin/sh") && p.is_absolute(), "{p:?}");
         let mut s = spec(&["sh"]);
         s.env.insert("PATH".into(), "/nonexistent".into());
         assert!(resolve_program(&s).is_err());

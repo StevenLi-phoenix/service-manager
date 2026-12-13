@@ -45,6 +45,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+      - uses: mlugg/setup-zig@v2
+        if: matrix.zig
       - name: install cargo-zigbuild
         if: matrix.zig
         run: pipx install cargo-zigbuild
