@@ -113,7 +113,7 @@ mini 上的"dsh-runtime → 单账号"迁移由另一个会话进行：AMS 在�
 
 ### Phase 3 — 界面、导出、分发、更多节点
 
-做什么：浏览器界面（[architecture.md §11](./architecture.md#11-管理界面)）、可选 `/metrics` 导出、`service-manager upgrade`（下载并校验发布产物，macOS 上保持签名身份与安装路径不变）、UptimeFlare 经 webhook 接入、完整基准报告；可选节点 racknerd、pi（aarch64 musl）、n8（NVIDIA 经 `nvidia-smi`）。Windows 机器（laptop、n8）按有没有 Docker 定：有 Docker 就在它的 WSL 发行版里跑 Linux controller（x86_64 musl，systemd 或开机任务拉起），经 Docker 的 socket 管理容器，节点名用主机名；没有 Docker 就不管，只用 `warn` → `/escalate`。不出 Windows 原生二进制。
+做什么：浏览器界面（[architecture.md §11](./architecture.md#11-管理界面)）、可选 `/metrics` 导出、`service-manager upgrade`（下载并校验发布产物，macOS 上保持签名身份与安装路径不变）、UptimeFlare 经 webhook 接入、完整基准报告；可选节点 racknerd、pi（aarch64 musl）、n8（NVIDIA 经 `nvidia-smi`）。Windows 机器（laptop、n8）按有没有 Docker 定：有 Docker 就在它的 WSL 发行版里跑 Linux controller（x86_64 musl，systemd 或开机任务拉起），经 Docker 的 socket 管理容器，节点名用用户对它的叫法（laptop 已上线：WSL Ubuntu + systemd，节点名 `laptop`，见 [deploy/README.md](../deploy/README.md#windows-机器wsl)）；没有 Docker 就不管，只用 `warn` → `/escalate`。不出 Windows 原生二进制。
 
 验收：
 

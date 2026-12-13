@@ -17,6 +17,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- 2026-12-13 02:24 — laptop node: controller in the WSL `Ubuntu` distro (systemd, `install-linux.sh --node laptop`) managing Docker Desktop through its WSL integration socket; deploy/README documents the WSL setup.
 - 2026-12-13 00:10 — `service-manager agent`: hello/push loop with a 64 MiB disk spool (frames dropped before events, `data.gap`, monotonic batch numbers, replay flag), immediate push for warning+ events, `need_schema` resend, spec resync via `/v1/specs`, protocol-mismatch backoff.
 - 2026-12-13 00:10 — agent launchd runtime: per-service plist and `launch.json`/secrets, enable+bootstrap / disable+bootout / kill SIGTERM, kqueue exit watch with a 60 s `launchctl list` reconcile, crash-loop and orphan-kill events, copytruncate log rotation, per-service process-tree metrics.
 - 2026-12-13 00:10 — agent Docker runtime: digest-pinned containers under node policy with deploy and rollback, adoption of existing containers by name, event stream plus inspect reconcile, cgroup metrics, demultiplexed logs.

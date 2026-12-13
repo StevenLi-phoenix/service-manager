@@ -1,6 +1,6 @@
 # deploy
 
-部署文件与步骤：hub 放 openwrt（procd），controller 放 mini（LaunchAgent）、server 与 phm（systemd）、openwrt（procd）。先只读上线预演，再在一个时间窗里把 mini 从 AMS 切过来（[docs/plan.md](../docs/plan.md) Phase 1 与“切换”）。
+部署文件与步骤：hub 放 openwrt（procd），controller 放 mini（LaunchAgent）、server、phm 与 laptop 的 WSL（systemd）、openwrt（procd）。先只读上线预演，再在一个时间窗里把 mini 从 AMS 切过来（[docs/plan.md](../docs/plan.md) Phase 1 与“切换”）。
 
 | 文件 | 装到哪 | 作用 |
 |---|---|---|
@@ -109,6 +109,15 @@ shasum -a 256 target/*/release/service-manager target/release/service-manager
 7. **14 天后**（`cutover.json` 的 `supervisor.delete_after`）：无回退需要时，删除 AMS 的代码、`~/srv/.ams-cutover-archive/` 里的 plist、AMS 声明与 secret、tcc-host 启动器与 allowlist；用户在系统设置里撤销启动器的 FDA；AMS 仓库归档。
 
 `--offline`：hub 不可用时，切换工具自己写 `launch.json` 与 plist 并 `launchctl bootstrap`，健康门禁照常在本机探测；事后用 `service-manager apply -f ~/.local/state/service-manager/imported-ams/services` 把声明交给 hub。`--skip-check codesign|fda|controller|ports` 只在确知原因时用，会记在输出里。
+
+## Windows 机器（WSL）
+
+laptop（`ssh laptop-stevenli`）的 controller 跑在 WSL 发行版 `Ubuntu`（systemd 开着）里，节点名 `laptop`，用 `install-linux.sh` 安装，经 Docker Desktop 的 socket 管容器：
+
+- **Docker 集成**：Docker Desktop 的 WSL 集成要对该发行版打开（`%APPDATA%\Docker\settings-store.json` 里 `IntegratedWslDistros: ["Ubuntu"]`，改完重启 Docker Desktop），发行版里才有 `/var/run/docker.sock`。集成进程同时让发行版常驻；没有它，WSL 在最后一个 `wsl.exe` 会话结束几秒后就停掉发行版，controller 跟着停。
+- **重启 Docker Desktop**：经 SSH 起的 Docker Desktop 落在 session 0，SSH 断开就退出；要在用户桌面会话里拉起，用一次性 `schtasks /create … /it` + `schtasks /run`，用完删任务。
+- **安装**：`deploy/` 与二进制拷到 Windows 侧目录，`… token create --scope node:laptop … | ssh laptop-stevenli 'wsl -d Ubuntu -u root -- bash /mnt/c/<目录>/deploy/install-linux.sh --from /mnt/c/<目录>/service-manager --sha256 <值> --node laptop'`；多行命令经 `wsl -d Ubuntu -u root -- bash -s < 脚本` 送进去，避开 cmd 的引号。
+- **时钟**：WSL 跟随 Windows 时钟，chronyd 以 `-x` 运行不调钟；Windows 的 `w32time` 已设为自动启动。hub 报 `clock_skew` 时先在 Windows 上 `w32tm /resync /force`。
 
 ## 从 agent 改名迁移
 

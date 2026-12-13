@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Install or upgrade the service-manager controller on a systemd host (server, phm). Run as root.
+# Install or upgrade the service-manager controller on a systemd host (server, phm, laptop WSL). Run as root.
 #
-#   deploy/install-linux.sh --from <file|http(s) URL> [--sha256 HEX] --node <server|phm> [--hub URL]
+#   deploy/install-linux.sh --from <file|http(s) URL> [--sha256 HEX] --node <server|phm|laptop> [--hub URL]
 #
 # 1. Fetches the binary into a temp file in /usr/local/bin, checks the SHA-256 (optional) and that
 #    it runs on this machine, then renames it over /usr/local/bin/service-manager (atomic).
