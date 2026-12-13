@@ -173,8 +173,8 @@ fn agent_check() -> Check {
             Err(e) => warn("agent", format!("launchctl: {e}"), ""),
         }
     } else if Path::new("/etc/init.d/service-manager-agent").exists() && !Path::new("/run/systemd/system").exists() {
-        match Command::new("/etc/init.d/service-manager-agent").arg("running").status() {
-            Ok(s) if s.success() => ok("agent", "procd service-manager-agent running"),
+        match Command::new("ubus").args(["call", "service", "list", r#"{"name":"service-manager-agent"}"#]).output() {
+            Ok(o) if String::from_utf8_lossy(&o.stdout).contains("\"running\": true") => ok("agent", "procd service-manager-agent running"),
             _ => fail("agent", "procd service-manager-agent not running", "/etc/init.d/service-manager-agent start; logread -e service-manager"),
         }
     } else {
