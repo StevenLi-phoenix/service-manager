@@ -1,6 +1,6 @@
 #!/bin/sh /etc/rc.common
 # service-manager agent on openwrt (NY N1). procd respawns it.
-# State (spool, token) is on the USB disk: /var is tmpfs on OpenWrt and would lose the spool.
+# State (spool, token) is on the eMMC data partition: /var is tmpfs on OpenWrt and would lose it.
 # Installed as /etc/init.d/service-manager-agent by deploy/install-openwrt.sh.
 # Check the flags against `service-manager agent --help` of the build you install.
 
@@ -9,13 +9,13 @@ START=96
 STOP=09
 
 BIN=/usr/bin/service-manager
-STATE_DIR=/mnt/llmgw-data/service-manager/agent
+STATE_DIR=/mnt/mmcblk2p4/service-manager/agent
 NODE=openwrt
 HUB=http://127.0.0.1:8790
 
 start_service() {
-	if ! grep -q ' /mnt/llmgw-data ' /proc/mounts; then
-		logger -t service-manager-agent "USB data disk /mnt/llmgw-data is not mounted; not starting"
+	if ! grep -q ' /mnt/mmcblk2p4 ' /proc/mounts; then
+		logger -t service-manager-agent "eMMC data partition /mnt/mmcblk2p4 is not mounted; not starting"
 		return 1
 	fi
 	mkdir -p "$STATE_DIR"

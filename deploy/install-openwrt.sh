@@ -6,7 +6,7 @@
 # Copy this script and the openwrt/ directory next to it (e.g. to /tmp/sm-deploy/). Fetches the
 # binary into a temp file in /usr/bin, checks the SHA-256 (optional) and that it runs, renames it
 # over /usr/bin/service-manager (atomic), installs the procd init scripts for the chosen roles,
-# enables and (re)starts them. Data: /mnt/llmgw-data/service-manager/{hub,agent} on the USB disk.
+# enables and (re)starts them. Data: /mnt/mmcblk2p4/service-manager/{hub,agent} on the eMMC data partition.
 set -euo pipefail
 
 DEST_DIR=/usr/bin
@@ -26,7 +26,7 @@ done
 [ -n "$from" ] || { echo "install-openwrt: --from <file|URL> is required" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "install-openwrt: run as root" >&2; exit 2; }
 [ -f /etc/openwrt_release ] || { echo "install-openwrt: not OpenWrt; use install-linux.sh" >&2; exit 2; }
-grep -q ' /mnt/llmgw-data ' /proc/mounts || { echo "install-openwrt: /mnt/llmgw-data (USB disk) is not mounted" >&2; exit 1; }
+grep -q ' /mnt/mmcblk2p4 ' /proc/mounts || { echo "install-openwrt: /mnt/mmcblk2p4 (eMMC data partition) is not mounted" >&2; exit 1; }
 
 log() { printf 'install-openwrt: %s\n' "$*"; }
 
@@ -57,12 +57,14 @@ for r in $(echo "$role" | tr ',' ' '); do
 	*) echo "install-openwrt: unknown role $r (hub, agent)" >&2; exit 2 ;;
 	esac
 	name="service-manager-$r"
-	mkdir -p "/mnt/llmgw-data/service-manager/$r"
-	chmod 700 "/mnt/llmgw-data/service-manager/$r"
-	if [ "$r" = agent ] && [ ! -s /mnt/llmgw-data/service-manager/agent/token ]; then
+	mkdir -p "/mnt/mmcblk2p4/service-manager/$r"
+	chmod 700 "/mnt/mmcblk2p4/service-manager/$r"
+	if [ "$r" = agent ] && [ ! -s /mnt/mmcblk2p4/service-manager/agent/token ]; then
 		# The hub runs on this box: mint the node token locally and hand it straight to the agent.
-		"$DEST" hub token create --scope node:openwrt --name agent-openwrt --data /mnt/llmgw-data/service-manager/hub |
-			"$DEST" agent install --hub http://127.0.0.1:8790 --node openwrt --state /mnt/llmgw-data/service-manager/agent --no-load
+		"$DEST" hub token create --scope node:openwrt --name agent-openwrt --data /mnt/mmcblk2p4/service-manager/hub |
+			"$DEST" agent install --hub http://127.0.0.1:8790 --node openwrt --state /mnt/mmcblk2p4/service-manager/agent --no-load
+		# The hub is local: a small spool is enough and keeps eMMC use bounded.
+		sed -i "s/^spool_max_bytes.*/spool_max_bytes = 8388608/" /mnt/mmcblk2p4/service-manager/agent/agent.toml
 		log "agent token minted and agent.toml written"
 	fi
 	cp "$HERE/openwrt/$name.init" "/etc/init.d/$name.new"

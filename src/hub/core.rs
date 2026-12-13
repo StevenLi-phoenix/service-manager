@@ -30,6 +30,23 @@ pub const EVENTS_KEEP_ROWS: i64 = 200_000;
 pub const RAW_KEEP_MS: i64 = 7 * 86_400_000;
 pub const M5_KEEP_MS: i64 = 90 * 86_400_000;
 pub const H1_KEEP_MS: i64 = 730 * 86_400_000;
+
+/// How long the hub keeps events and each frame tier (`hub --keep …`). The defaults are the
+/// architecture §7 values; small disks (openwrt's eMMC) pass shorter ones.
+#[derive(Debug, Clone, Copy)]
+pub struct Retention {
+    pub events_ms: i64,
+    pub event_rows: i64,
+    pub raw_ms: i64,
+    pub m5_ms: i64,
+    pub h1_ms: i64,
+}
+
+impl Default for Retention {
+    fn default() -> Retention {
+        Retention { events_ms: EVENTS_KEEP_MS, event_rows: EVENTS_KEEP_ROWS, raw_ms: RAW_KEEP_MS, m5_ms: M5_KEEP_MS, h1_ms: H1_KEEP_MS }
+    }
+}
 pub const IDEM_KEEP_MS: i64 = 86_400_000;
 pub const COMMAND_TTL_MS: i64 = 5 * 60_000;
 /// Declarations are revision-tagged and idempotent on the agent, so they may wait longer.
@@ -45,6 +62,7 @@ pub struct Config {
     pub rules: Option<PathBuf>,
     /// Group-commit interval for frames.
     pub flush_ms: i64,
+    pub keep: Retention,
 }
 
 /// Shared between all tasks and handlers.
@@ -60,7 +78,8 @@ pub struct Hub {
 
 impl Hub {
     pub fn open(cfg: &Config) -> rusqlite::Result<Hub> {
-        let inner = Inner::open(&cfg.data, cfg.rules.clone())?;
+        let mut inner = Inner::open(&cfg.data, cfg.rules.clone())?;
+        inner.keep = cfg.keep;
         Ok(Hub {
             inner: Mutex::new(inner),
             events_tick: Notify::new(),
@@ -158,6 +177,7 @@ pub struct Inner {
     max_ts: HashMap<i64, i64>,
     pub seq_head: i64,
     pub pruned_through: i64,
+    pub keep: Retention,
     /// SecretSet bodies live only in memory (the commands table holds a redacted copy).
     secrets: HashMap<i64, CommandBody>,
     pub last_flush_ms: i64,
@@ -227,6 +247,7 @@ impl Inner {
             max_ts: HashMap::new(),
             seq_head,
             pruned_through,
+            keep: Retention::default(),
             secrets: HashMap::new(),
             last_flush_ms: now,
         })
@@ -622,7 +643,8 @@ impl Inner {
     /// One retention step (small batches). Returns true while more work remains.
     pub fn prune_step(&mut self, now: i64) -> rusqlite::Result<bool> {
         let mut more = false;
-        let n = db::events_prune(&self.db, now - EVENTS_KEEP_MS, EVENTS_KEEP_ROWS, PRUNE_BATCH as i64)?;
+        let k = self.keep;
+        let n = db::events_prune(&self.db, now - k.events_ms, k.event_rows, PRUNE_BATCH as i64)?;
         if n > 0 {
             let through = db::events_min_seq(&self.db)?.map(|m| m - 1).unwrap_or(self.seq_head);
             if through > self.pruned_through {
@@ -632,7 +654,7 @@ impl Inner {
             more |= n == PRUNE_BATCH;
             log!(INFO, "hub", "retention: deleted {n} events (cursor floor {})", self.pruned_through);
         }
-        for (tier, keep) in [(Tier::Raw, RAW_KEEP_MS), (Tier::M5, M5_KEEP_MS), (Tier::H1, H1_KEEP_MS)] {
+        for (tier, keep) in [(Tier::Raw, k.raw_ms), (Tier::M5, k.m5_ms), (Tier::H1, k.h1_ms)] {
             let n = self.frames.prune(tier, now - keep, PRUNE_BATCH)?;
             if n > 0 {
                 log!(DEBUG, "hub", "retention: deleted {n} rows from {}", tier.table());

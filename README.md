@@ -50,7 +50,7 @@ service-manager hub token create --scope admin --name owner     # 只打印一�
 service-manager hub token list | revoke <id|name>
 ```
 
-默认监听 `127.0.0.1:8790` 加本机 tailnet IPv4（`tailscale ip -4` 取不到就只听回环）；数据目录在 `/mnt/llmgw-data/service-manager/hub` 存在时用它，否则 `<state>/hub`（`hub.db` 存事件、声明、token、命令、幂等键、节点；`frames.db` 存指标帧）。指标帧每 30 s 合并提交一次，事件在回应推送之前提交。权限范围：`admin`、`read`、`events`、`logs`、`processes`、`operate[:id,…]`、`deploy[:id,…]`、`ingest:<来源>`（`ingest:warn` 用于兼容 AMS `warn` 的 `POST /escalate`）、`node:<名字>`（agent）。端点见 [architecture.md §4、§10](./docs/architecture.md)。
+默认监听 `127.0.0.1:8790` 加本机 tailnet IPv4（`tailscale ip -4` 取不到就只听回环）；数据目录默认 `<state>/hub`（openwrt 上由 init 脚本指定 eMMC 数据分区 `/mnt/mmcblk2p4/service-manager/hub`），保留期用 `--keep raw=7d,5m=90d,1h=730d,events=30d,event-rows=200000` 调整（`hub.db` 存事件、声明、token、命令、幂等键、节点；`frames.db` 存指标帧）。指标帧每 30 s 合并提交一次，事件在回应推送之前提交。权限范围：`admin`、`read`、`events`、`logs`、`processes`、`operate[:id,…]`、`deploy[:id,…]`、`ingest:<来源>`（`ingest:warn` 用于兼容 AMS `warn` 的 `POST /escalate`）、`node:<名字>`（agent）。端点见 [architecture.md §4、§10](./docs/architecture.md)。
 
 ## 使用
 

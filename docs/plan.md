@@ -151,7 +151,7 @@ Rust 约 9–10k 行（测试另计）：macOS 采集 ~1k、Linux/OpenWrt 采集
 | 定位 | 不花哨的 k8s：声明式、显式指定节点、任何节点都能部署；不做调度、跨节点迁移和自动修复 |
 | TCC/FDA | service-manager 自己是授权宿主：授一次给 `~/srv/bin/service-manager`，服务继承，升级不重新授权；tcc-host 切换后退役 |
 | 迁移方式 | 直接切换，切换前预演；切换后 AMS 停用，代码保留 14 天供一键回退 |
-| hub 放哪 | NY 的 openwrt（N1）；数据在其 USB 盘 `/mnt/llmgw-data/service-manager/`；phm 做 hub 看门狗 |
+| hub 放哪 | NY 的 openwrt（N1）；数据在其 eMMC 数据分区 `/mnt/mmcblk2p4/service-manager/`（不放 USB 盘；保留期按 eMMC 空间缩短，见 deploy/）；phm 做 hub 看门狗 |
 | 托管范围 | 全部由 service-manager 托管：mini 在切换时；server 的 DSH compose 项目与 openwrt 的服务在 Phase 2；phm 待定 |
 | 修复 | service-manager 不自动修复，状态变化只作为事件交出；以后由 DSH 订阅事件、经 CLI 修复 |
 | agent 接口 | 只有 CLI（`--json`），不做 MCP |

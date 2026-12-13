@@ -1,6 +1,6 @@
 # Phase 0 实验：hub 帧存储在 openwrt 上的 30 天快进模拟
 
-- 节点：openwrt（N1，aarch64 musl），数据库放 USB 盘 `/mnt/llmgw-data`。
+- 节点：openwrt（N1，aarch64 musl）；模拟时数据库放在 USB 盘上，生产的 hub 数据放 eMMC 数据分区 `/mnt/mmcblk2p4`（不放 USB 盘）。
 - 命令：`service-manager dev sim-storage --db … --frames-per-commit {1,24}`（`src/store/sim.rs`），4 个节点、每帧 150 列、10 s 一帧，快进 30 天；保留期 raw 7 天、5m 90 天、1h 730 天，page_size 8192。
 
 | 指标 | 每帧一次提交（fpc1） | 24 帧一次提交（fpc24，约 4 min） |
@@ -17,7 +17,7 @@
 
 ## 结论
 
-- 体积：raw 层 7 天后稳定在约 243k 行；30 天时 245 MB，之后只有 5m（到 90 天）和 1h 层继续增长，按模型 2 年内在 USB 盘上不成问题。
+- 体积：raw 层 7 天后稳定在约 243k 行；30 天时 245 MB。按默认保留期（raw 7 天、5m 90 天、1h 730 天）稳态约 470 MB，超过 eMMC 数据分区的空闲（约 310 MB）；openwrt 上改用 `--keep raw=2d,5m=30d,1h=365d,events=30d,event-rows=50000`，稳态约 210 MB。
 - 组提交必须做：写入量降到约 1/2.3，与 Phase 0 在本机测的 2.4× 一致。hub 按 30 s 合并提交帧（`src/hub/`），事件仍在回应推送前提交。
 - 插入的 max 2.6 s 出现在清理（prune）批次上，两种提交方式相同；hub 的保留清理每小时分批跑，不在推送路径上。
 - 查询在 N1 上 100 ms 以内，`/v1/metrics/query` 按跨度自动选层（`Tier::for_span`）即可。

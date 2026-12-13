@@ -4,15 +4,15 @@
 
 | 文件 | 装到哪 | 作用 |
 |---|---|---|
-| `openwrt/service-manager-hub.init` | openwrt `/etc/init.d/service-manager-hub` | hub，数据 `/mnt/llmgw-data/service-manager/hub`，监听 `127.0.0.1:8790` 与 tailnet `100.114.202.12:8790`，`SINKS=log`（预演） |
-| `openwrt/service-manager-agent.init` | openwrt `/etc/init.d/service-manager-agent` | openwrt 的 agent，状态放 USB 盘（`/var` 是 tmpfs） |
+| `openwrt/service-manager-hub.init` | openwrt `/etc/init.d/service-manager-hub` | hub，数据在 eMMC 数据分区 `/mnt/mmcblk2p4/service-manager/hub`（不放 USB 盘），保留期 `--keep raw=2d,5m=30d,1h=365d,events=30d,event-rows=50000`（约 210 MB），监听 `127.0.0.1:8790` 与 tailnet `100.114.202.12:8790`，`SINKS=log`（预演） |
+| `openwrt/service-manager-agent.init` | openwrt `/etc/init.d/service-manager-agent` | openwrt 的 agent，状态放 eMMC 数据分区 `/mnt/mmcblk2p4/service-manager/agent`（`/var` 是 tmpfs），spool 上限 8 MiB |
 | `systemd/service-manager-agent.service` | server、phm `/etc/systemd/system/` | agent，root 运行，状态 `/var/lib/service-manager`，只可写状态目录 |
 | `systemd/service-manager-agent.env.example` | `/etc/default/service-manager-agent` | `SERVICE_MANAGER_LOG`；节点名与 hub 地址在状态目录的 `agent.toml` |
 | `install-macos.sh` | mini | 同目录临时文件 + `mv` 原子替换 `~/srv/bin/service-manager`；替换前校验签名身份 `app.lishuyu.service-manager` / `88U7V98QAC`；写 LaunchAgent 并（重）启 agent |
 | `install-linux.sh` | server、phm（root） | 原子替换 `/usr/local/bin/service-manager`，装 unit，启用并重启 |
 | `install-openwrt.sh` | openwrt（root，BusyBox ash） | 原子替换 `/usr/bin/service-manager`，装 init 脚本（`--role hub,agent`），启用并重启 |
 
-agent 的节点名、hub 地址和 token 都由 `service-manager agent install --hub URL --node NAME < token` 写进状态目录（`agent.toml`、`token` 0600；macOS 上它也写 LaunchAgent plist），服务进程只跑 `service-manager agent`。安装脚本从 stdin 接收 token 并交给 `agent install`：`ssh root@100.114.202.12 'service-manager hub token create --scope node:<名字> --name agent-<名字> --data /mnt/llmgw-data/service-manager/hub' | ssh <节点> 'sudo bash …/install-linux.sh … --node <名字>'`，token 不落在中间任何地方；openwrt 的 agent 由 `install-openwrt.sh` 在本机铸 token。
+agent 的节点名、hub 地址和 token 都由 `service-manager agent install --hub URL --node NAME < token` 写进状态目录（`agent.toml`、`token` 0600；macOS 上它也写 LaunchAgent plist），服务进程只跑 `service-manager agent`。安装脚本从 stdin 接收 token 并交给 `agent install`：`ssh root@100.114.202.12 'service-manager hub token create --scope node:<名字> --name agent-<名字> --data /mnt/mmcblk2p4/service-manager/hub' | ssh <节点> 'sudo bash …/install-linux.sh … --node <名字>'`，token 不落在中间任何地方；openwrt 的 agent 由 `install-openwrt.sh` 在本机铸 token。
 
 三个安装脚本都支持 `--from <文件或 URL>` 与 `--sha256 <值>`（取自 CI 产物的 `SHA256SUMS`），校验通过才替换。hub 与 agent 的命令行参数（`hub --data --listen --sinks`、`agent --node --hub`）以安装版本的 `service-manager hub --help` / `agent --help` 为准，不一致就改 init 脚本 / unit 里那一行。
 

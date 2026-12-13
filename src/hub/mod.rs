@@ -38,20 +38,37 @@ service-manager hub — metrics, events, alerts and the management API
 
 USAGE:
     service-manager hub [--listen ADDR:PORT ...] [--data DIR] [--sinks log|dsh,notify,log] [--rules FILE]
+                        [--keep raw=7d,5m=90d,1h=730d,events=30d,event-rows=200000]
     service-manager hub token create --scope SCOPE [--scope SCOPE ...] [--name NAME] [--expires 30d] [--data DIR]
     service-manager hub token list [--json] [--data DIR]
     service-manager hub token revoke <id|name> [--data DIR]
 
-Defaults: listen on 127.0.0.1:8790 and the node's tailnet IPv4 (port 8790); data in
-/mnt/llmgw-data/service-manager/hub when that directory exists, else <state>/hub; sinks `log`.
+Defaults: listen on 127.0.0.1:8790 and the node's tailnet IPv4 (port 8790); data in <state>/hub;
+sinks `log`; retention as shown (any subset of keys may be given to --keep).
 Scopes: admin, read, events, logs, processes, operate[:id,...], deploy[:id,...], ingest:<source>, node:<name>.
 ";
 
 pub const DEFAULT_PORT: u16 = 8790;
 
 fn default_data() -> PathBuf {
-    let usb = Path::new("/mnt/llmgw-data/service-manager/hub");
-    if usb.is_dir() { usb.to_path_buf() } else { crate::paths::state_dir().join("hub") }
+    crate::paths::state_dir().join("hub")
+}
+
+/// `--keep raw=2d,5m=30d,1h=365d,events=30d,event-rows=50000`.
+fn parse_keep(s: &str, k: &mut core::Retention) -> Result<(), String> {
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (key, v) = part.split_once('=').ok_or_else(|| format!("--keep {part}: expected key=value"))?;
+        let ms = || duration_ms(v).filter(|&m| m > 0).ok_or_else(|| format!("--keep {key}={v}: expected a duration like 7d"));
+        match key {
+            "raw" => k.raw_ms = ms()?,
+            "5m" => k.m5_ms = ms()?,
+            "1h" => k.h1_ms = ms()?,
+            "events" => k.events_ms = ms()?,
+            "event-rows" => k.event_rows = v.parse().ok().filter(|&n: &i64| n > 0).ok_or_else(|| format!("--keep event-rows={v}: expected a positive count"))?,
+            _ => return Err(format!("--keep: unknown key {key:?} (raw, 5m, 1h, events, event-rows)")),
+        }
+    }
+    Ok(())
 }
 
 fn ensure_dir(p: &Path) -> std::io::Result<()> {
@@ -102,6 +119,7 @@ pub fn main(p: &mut lexopt::Parser) -> Result<i32, lexopt::Error> {
     let mut data: Option<PathBuf> = None;
     let mut sinks = vec!["log".to_string()];
     let mut rules: Option<PathBuf> = None;
+    let mut keep = core::Retention::default();
     while let Some(a) = p.next()? {
         match a {
             Value(v) if v == "token" => return token_main(p),
@@ -114,6 +132,7 @@ pub fn main(p: &mut lexopt::Parser) -> Result<i32, lexopt::Error> {
                 sinks = p.value()?.string()?.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
             }
             Long("rules") => rules = Some(p.value()?.into()),
+            Long("keep") => parse_keep(&p.value()?.string()?, &mut keep)?,
             Long("help") | Short('h') => {
                 print!("{USAGE}");
                 return Ok(0);
@@ -138,7 +157,17 @@ pub fn main(p: &mut lexopt::Parser) -> Result<i32, lexopt::Error> {
         log!(ERROR, "hub", "data dir {}: {e}", data.display());
         return Ok(1);
     }
-    let cfg = core::Config { listen, data, sinks, rules, flush_ms: 30_000 };
+    log!(
+        INFO,
+        "hub",
+        "retention: raw {} d, 5m {} d, 1h {} d, events {} d / {} rows",
+        keep.raw_ms / 86_400_000,
+        keep.m5_ms / 86_400_000,
+        keep.h1_ms / 86_400_000,
+        keep.events_ms / 86_400_000,
+        keep.event_rows
+    );
+    let cfg = core::Config { listen, data, sinks, rules, flush_ms: 30_000, keep };
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
