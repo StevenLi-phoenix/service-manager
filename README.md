@@ -42,6 +42,32 @@ codesign --force --sign <Developer ID Application 证书的 SHA-1> \
 
 安装路径固定为 `~/srv/bin/service-manager`，升级时同目录写临时文件再 `mv` 原子替换。
 
+## 使用
+
+CLI 经 hub 的 HTTP API 工作，人和 AI agent（DSH、Claude Code）用同一套命令；每个命令都有 `--json`（字段名稳定），出错时提示下一步怎么做。完整列表见 `service-manager help`。
+
+```sh
+service-manager state --json                     # 全局摘要：节点、服务、活跃告警（第一次调用用它）
+service-manager status | nodes | services --node mini
+service-manager restart kaorou-api               # 需要 operate:<id> 权限
+service-manager logs asr --tail 200 --since 30m --grep ERROR
+service-manager events -f --after 48213 --type 'service.*' --json   # 断线续传；游标过期（410）时从最新处继续并输出 notice
+service-manager alerts && service-manager ack <fingerprint>
+service-manager silence add node=mini 30m "maintenance"
+service-manager apply -f services/ --dry-run     # 先在本地校验声明
+printf %s "$VALUE" | service-manager secret set asr ASR_TOKEN   # 值只从 stdin 读
+service-manager metrics mini node.memory.pressure --since 6h
+service-manager doctor                           # 本机：二进制、签名身份、FDA、agent、token 权限、hub、时钟偏差
+```
+
+hub 地址：`--hub`、环境变量 `SERVICE_MANAGER_HUB`，或状态目录里的 `cli.toml`（`hub = "http://<host>:8790"`）；token：`SERVICE_MANAGER_TOKEN` 或状态目录里的 `cli-token`（必须 0600）。退出码：0 成功、1 操作失败、2 用法或配置错误、3 hub 不可达。
+
+从 AMS 迁移：`service-manager import-ams` 把 `~/srv/.ams/services/*/service.toml` 转成声明并打印逐服务对齐报告（环境变量按 AMS harness 的规则逐个复现，退役的 intake、journal-gate、ams-watch、ams-log-rotate、service-ops 不导入）；`service-manager cutover-from-ams [--dry-run] [--only ID,..] [--rollback]` 按 plan 的顺序逐个切换并过健康门禁，每步记日志可续跑，失败的服务单独退回 AMS。
+
+## 部署
+
+部署文件、安装脚本、只读预演与切换当天的步骤见 [deploy/README.md](./deploy/README.md)：hub 与 openwrt 的 agent 用 procd，server、phm 的 agent 用 systemd，mini 的 agent 是 LaunchAgent `app.lishuyu.service-manager.agent`。安装脚本在同目录写临时文件后 `mv` 原子替换，macOS 上替换前校验签名身份。
+
 ## 开发用命令
 
 `service-manager dev …` 是 Phase 0 实验用的命令，只读或只写到参数给出的路径：
