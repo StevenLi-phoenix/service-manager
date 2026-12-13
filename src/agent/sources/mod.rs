@@ -10,6 +10,9 @@
 //!   with copytruncate, so a tailer must handle truncation). Docker logs come from the Docker API.
 #![allow(dead_code)]
 
+pub mod gate;
+pub mod text;
+
 use crate::model::event::Event;
 use crate::model::proto::SourceStatus;
 use crate::model::spec::{NodeSpec, ServiceSpec};
