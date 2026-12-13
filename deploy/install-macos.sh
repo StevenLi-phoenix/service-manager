@@ -20,7 +20,7 @@ DEST="$DEST_DIR/service-manager"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
-from="" sha="" hub="http://100.114.202.12:8790" node="mini" controller=1
+from="" sha="" hub="http://service-manager-hub.tailc2559b.ts.net" node="mini" controller=1
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--from) from="$2"; shift 2 ;;

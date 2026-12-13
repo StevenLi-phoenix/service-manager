@@ -15,7 +15,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 UNIT=/etc/systemd/system/service-manager-controller.service
 ENVF=/etc/default/service-manager-controller
 
-from="" sha="" node="" hub="http://100.114.202.12:8790"
+from="" sha="" node="" hub="http://service-manager-hub.tailc2559b.ts.net"
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--from) from="$2"; shift 2 ;;

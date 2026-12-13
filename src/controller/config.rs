@@ -2,7 +2,7 @@
 //!
 //! ```toml
 //! node = "mini"
-//! hub = "http://100.114.202.12:8790"
+//! hub = "http://service-manager-hub.tailc2559b.ts.net"
 //! collect_interval_s = 10          # default 10
 //! spool_max_bytes = 67108864       # default 64 MiB
 //! # Optional (defaults shown):

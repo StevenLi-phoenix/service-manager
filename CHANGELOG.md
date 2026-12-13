@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- 2026-12-13 02:52 — Hub address is the Tailscale Service `http://service-manager-hub.tailc2559b.ts.net` (openwrt serves :80 → 127.0.0.1:8790); controllers, CLI, warn senders, DSH and quota-reader moved off the pinned IP, installer defaults follow.
 - 2026-12-13 01:30 — Renamed the node component agent → controller everywhere: `service-manager controller [install]`, `src/controller/`, hub paths `/v1/controller/{hello,push,commands,results}`, `controller_version`, `controller.*` metrics, `<state>/controller.toml`, LaunchAgent `app.lishuyu.service-manager.controller`, units `service-manager-controller`; no compatibility aliases (hub and controllers upgrade together), installers and `controller install` remove the old agent unit/init/LaunchAgent.
 - 2026-12-13 01:20 — warn: mini, phm and racknerd send to the hub's `/escalate` (per-host `ingest:warn` tokens) instead of the retired AMS intake; n8 and laptop follow when they are online.
 

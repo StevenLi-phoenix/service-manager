@@ -81,7 +81,7 @@ hub 地址：`--hub`、环境变量 `SERVICE_MANAGER_HUB`，或状态目录里�
 ## controller
 
 ```sh
-service-manager controller install --hub http://100.114.202.12:8790 --node mini < token-file   # 写 controller.toml、token（0600），macOS 上再写并加载 LaunchAgent app.lishuyu.service-manager.controller
+service-manager controller install --hub http://service-manager-hub.tailc2559b.ts.net --node mini < token-file   # 写 controller.toml、token（0600），macOS 上再写并加载 LaunchAgent app.lishuyu.service-manager.controller
 service-manager controller [--config FILE] [--state DIR]                                        # 前台运行（launchd / systemd / procd 拉起的就是它）
 ```
 

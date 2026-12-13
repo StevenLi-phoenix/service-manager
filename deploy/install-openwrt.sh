@@ -9,7 +9,7 @@
 # Another OpenWrt node (e.g. openwrt-1) runs only the controller and gets its node token on stdin:
 #   ssh root@<hub box> 'service-manager hub token create --scope node:<name> …' |
 #     ssh root@<node> 'sh install-openwrt.sh --from … --role controller --node <name>
-#       --hub http://100.114.202.12:8790 --mount /mnt/data --data-root /mnt/data/service-manager'
+#       --hub http://service-manager-hub.tailc2559b.ts.net --mount /mnt/data --data-root /mnt/data/service-manager'
 #
 #
 # Copy this script and the openwrt/ directory next to it (e.g. to /tmp/sm-deploy/). Fetches the

@@ -35,7 +35,7 @@ shasum -a 256 target/*/release/service-manager target/release/service-manager
    ssh root@100.114.202.12 'sh /tmp/sm-deploy/deploy/install-openwrt.sh --from /tmp/sm-deploy/service-manager --sha256 <值> --role hub'
    ssh root@100.114.202.12 'logread -e service-manager | tail -20; rm -rf /tmp/sm-deploy'
    ```
-2. **token**：在 openwrt 上用 `service-manager hub token create` 为每个 controller 铸 `node:<名字>` token、为 mini 的 CLI 铸 `read,events,logs` token（DSH 的 token 到切换前再铸，范围 = service-ops 现在的 allowlist）。controller token 按 `controller --help` 写进各节点状态目录；CLI token 写 `~/.local/state/service-manager/cli-token`（0600），hub 地址写同目录 `cli.toml`：`hub = "http://100.114.202.12:8790"`。
+2. **token**：在 openwrt 上用 `service-manager hub token create` 为每个 controller 铸 `node:<名字>` token、为 mini 的 CLI 铸 `read,events,logs` token（DSH 的 token 到切换前再铸，范围 = service-ops 现在的 allowlist）。controller token 按 `controller --help` 写进各节点状态目录；CLI token 写 `~/.local/state/service-manager/cli-token`（0600），hub 地址写同目录 `cli.toml`：`hub = "http://service-manager-hub.tailc2559b.ts.net"`。
 3. **tailnet ACL**：放行 mini、server、phm → openwrt:8790（用户在 Tailscale 后台改，见 plan 待决事项 2）。
 4. **controller**
    - openwrt：`install-openwrt.sh --from … --role controller`（同第 1 步）。
@@ -109,6 +109,10 @@ shasum -a 256 target/*/release/service-manager target/release/service-manager
 7. **14 天后**（`cutover.json` 的 `supervisor.delete_after`）：无回退需要时，删除 AMS 的代码、`~/srv/.ams-cutover-archive/` 里的 plist、AMS 声明与 secret、tcc-host 启动器与 allowlist；用户在系统设置里撤销启动器的 FDA；AMS 仓库归档。
 
 `--offline`：hub 不可用时，切换工具自己写 `launch.json` 与 plist 并 `launchctl bootstrap`，健康门禁照常在本机探测；事后用 `service-manager apply -f ~/.local/state/service-manager/imported-ams/services` 把声明交给 hub。`--skip-check codesign|fda|controller|ports` 只在确知原因时用，会记在输出里。
+
+## hub 地址
+
+所有客户端（controller、CLI、`warn`、DSH、phm 的 quota-reader）经 Tailscale Service `svc:service-manager-hub` 访问 hub：`http://service-manager-hub.tailc2559b.ts.net`（tcp:80）。openwrt 上 `tailscale serve --service=svc:service-manager-hub --http=80 http://127.0.0.1:8790` 把它转到 hub；ACL grant 在 tailnet 策略里，按节点 IP 放行 tcp:80。openwrt 自己的 controller 用 `http://127.0.0.1:8790`。hub 换机器时：新主机上跑同一条 `tailscale serve`、在后台批准它为 Service 宿主，客户端配置不用改。各处配置位置：controller `<state>/controller.toml` 的 `hub`，CLI `cli.toml` 或 `SERVICE_MANAGER_HUB`，`warn` 的 `~/.config/warn/url`（root 用 `/root/.config/warn/url`），DSH `$DSH_HOME/.env` 的 `SERVICE_MANAGER_HUB`（server 上 `/var/lib/docker/volumes/dsh-home/_data/.dsh/.env`），quota-reader 的 `/etc/core/plugins.json` → `plugins["quota-reader"].config.section.warnUrl`。
 
 ## Windows 机器（WSL）
 
