@@ -106,6 +106,14 @@ pub async fn collect_loop(core: Rc<Core>, tx: UnboundedSender<WireFrame>, extra_
         let mut b = FrameBuilder::new(now_ms(), &mut rates, epoch);
         c.collect(&mut b);
         service_series(&core, &mut b);
+        // Source gauges: cert days left, queue ages, log line counters, Caddy/Prometheus values.
+        let mut gauges = core.sources.borrow().gauges();
+        // Stable column order keeps the schema hash stable between ticks.
+        gauges.sort_by(|a, b| (&a.name, &a.labels).cmp(&(&b.name, &b.labels)));
+        for g in &gauges {
+            let labels: Vec<(&str, &str)> = g.labels.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            b.gauge(&g.name, &labels, "1", g.value);
+        }
         b.gauge("agent.spool_bytes", &[], "bytes", core.spool_bytes.get() as f64);
         let f = b.finish();
         if f.dropped > 0 {
