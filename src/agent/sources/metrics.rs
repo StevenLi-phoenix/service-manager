@@ -64,7 +64,7 @@ impl Caddy {
     }
 
     pub fn gauges(&self) -> Vec<Gauge> {
-        self.counts.iter().map(|((site, class), n)| Gauge::new("caddy.requests", &[("site", site), ("class", class)], *n as f64)).collect()
+        self.counts.iter().map(|((site, class), n)| Gauge::counter("caddy.requests", &[("site", site), ("class", class)], *n as f64)).collect()
     }
 }
 
@@ -137,7 +137,7 @@ pub fn parse_prom(text: &str, allow: &[String], max: usize) -> Vec<Gauge> {
                 Err(_) => continue,
             },
         };
-        out.push(Gauge { name: name.to_string(), labels, value });
+        out.push(Gauge { name: name.to_string(), labels, value, cumulative: name.ends_with("_total") });
         if out.len() >= max {
             break;
         }

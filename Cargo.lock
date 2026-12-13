@@ -548,6 +548,7 @@ version = "0.0.1"
 dependencies = [
  "axum",
  "base64",
+ "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
