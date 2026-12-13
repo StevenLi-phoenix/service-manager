@@ -24,6 +24,7 @@ pub const MAX_SERIES: usize = 512;
 pub enum Kind {
     Gauge,
     Rate,
+    #[allow(dead_code)] // macOS memory pressure; Linux has no state series yet
     State,
     Info,
 }
@@ -180,6 +181,33 @@ impl<'a> FrameBuilder<'a> {
     pub fn finish(self) -> Frame {
         self.rates.sweep();
         self.frame
+    }
+}
+
+/// The agent's own cost, reported with every frame. `collect_seconds` is the previous
+/// tick's duration (the current one is still running).
+#[derive(Default)]
+pub struct SelfStats {
+    last_cpu: Option<(i64, u64)>,
+    last_collect_s: Option<f64>,
+}
+
+impl SelfStats {
+    pub fn push(&mut self, b: &mut FrameBuilder<'_>) {
+        let cpu_us = crate::util::self_cpu_us();
+        let ts = b.frame.ts_ms;
+        let cpu_rate = match self.last_cpu {
+            Some((t, c)) if ts > t => (cpu_us.saturating_sub(c)) as f64 / 1e6 / ((ts - t) as f64 / 1000.0),
+            _ => f64::NAN,
+        };
+        self.last_cpu = Some((ts, cpu_us));
+        b.gauge("agent.rss_bytes", &[], "bytes", crate::util::self_mem_bytes() as f64);
+        b.gauge("agent.cpu_rate", &[], "ratio", cpu_rate);
+        b.gauge("agent.collect_seconds", &[], "s", self.last_collect_s.unwrap_or(f64::NAN));
+    }
+
+    pub fn tick_done(&mut self, started: std::time::Instant) {
+        self.last_collect_s = Some(started.elapsed().as_secs_f64());
     }
 }
 

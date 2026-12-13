@@ -6,7 +6,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 
-use super::{Capability, Collector, FrameBuilder, Kind, available, unavailable};
+use super::{Capability, Collector, FrameBuilder, Kind, SelfStats, available, unavailable};
 
 // ---------------------------------------------------------------- per-process
 
@@ -358,8 +358,7 @@ pub struct MacCollector {
     physical: Option<u64>,
     perf: Option<u64>,
     eff: Option<u64>,
-    last_collect_s: f64,
-    last_self_cpu: Option<(i64, u64)>,
+    me: SelfStats,
     gpu_seen: bool,
     disks_seen: bool,
 }
@@ -376,8 +375,7 @@ impl MacCollector {
             physical: sysctl_u64("hw.physicalcpu"),
             perf: sysctl_u64("hw.perflevel0.logicalcpu"),
             eff: sysctl_u64("hw.perflevel1.logicalcpu"),
-            last_collect_s: f64::NAN,
-            last_self_cpu: None,
+            me: SelfStats::default(),
             gpu_seen: false,
             disks_seen: false,
         }
@@ -521,17 +519,8 @@ impl Collector for MacCollector {
         let nproc = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
         b.gauge("node.process.count", &[], "1", if nproc > 0 { nproc as f64 } else { f64::NAN });
 
-        // Agent self-metrics. collect_seconds is the previous tick's duration.
-        let cpu_us = crate::util::self_cpu_us();
-        let cpu_rate = match self.last_self_cpu {
-            Some((ts, c)) if b.frame.ts_ms > ts => (cpu_us - c) as f64 / 1e6 / ((b.frame.ts_ms - ts) as f64 / 1000.0),
-            _ => f64::NAN,
-        };
-        self.last_self_cpu = Some((b.frame.ts_ms, cpu_us));
-        b.gauge("agent.rss_bytes", &[], "bytes", crate::util::self_mem_bytes() as f64);
-        b.gauge("agent.cpu_rate", &[], "ratio", cpu_rate);
-        b.gauge("agent.collect_seconds", &[], "s", self.last_collect_s);
-        self.last_collect_s = t0.elapsed().as_secs_f64();
+        self.me.push(b);
+        self.me.tick_done(t0);
     }
 
     fn capabilities(&self) -> Vec<Capability> {

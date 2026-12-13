@@ -1,0 +1,98 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Release budget per target (docs/architecture.md §15).
+  MAX_BINARY_BYTES: 6291456
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+      - name: collector smoke test
+        run: cargo run --release --locked -- dev collect --ticks 3 --interval-ms 1000 --print
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest, zig: false }
+          - { target: x86_64-apple-darwin, os: macos-latest, zig: false }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, zig: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, zig: true }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: install cargo-zigbuild
+        if: matrix.zig
+        run: pipx install cargo-zigbuild
+      - name: build
+        env:
+          SERVICE_MANAGER_GIT_REV: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.zig }}" = "true" ]; then
+            cargo zigbuild --release --locked --target ${{ matrix.target }}
+          else
+            cargo build --release --locked --target ${{ matrix.target }}
+          fi
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/service-manager dist/service-manager-${{ matrix.target }}
+      - name: size budget
+        run: |
+          set -euo pipefail
+          f=dist/service-manager-${{ matrix.target }}
+          size=$(wc -c < "$f" | tr -d ' ')
+          echo "| ${{ matrix.target }} | $size bytes | $(awk "BEGIN{printf \"%.2f\", $size/1048576}") MiB |" >> "$GITHUB_STEP_SUMMARY"
+          file "$f"
+          if [ "$size" -gt "$MAX_BINARY_BYTES" ]; then echo "::error::$f is $size bytes, budget $MAX_BINARY_BYTES"; exit 1; fi
+      - name: run natively (musl x86_64 only)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          ./dist/service-manager-${{ matrix.target }} version --json
+          ./dist/service-manager-${{ matrix.target }} dev collect --ticks 30 --interval-ms 1000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: service-manager-${{ matrix.target }}
+          path: dist/service-manager-${{ matrix.target }}
+          if-no-files-found: error
+
+  checksums:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: |
+          set -euo pipefail
+          cd dist
+          sha256sum service-manager-* | tee SHA256SUMS
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: service-manager-dist
+          path: dist/
