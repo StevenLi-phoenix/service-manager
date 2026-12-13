@@ -40,7 +40,7 @@ use crate::ctl::config::Hub;
 use crate::ctl::doctor::{self, Check};
 use crate::ctl::{parse_args, CtlError};
 use crate::model::spec::{Desired, HealthCheck, ServiceSpec};
-use crate::util::{now_ms, rfc3339, INFO, WARN};
+use crate::util::{now_ms, rfc3339, DEBUG, WARN};
 
 const AMS_LABEL: &str = "app.lishuyu.ams";
 const AMS_WATCH_LABEL: &str = "app.lishuyu.ams-watch";
@@ -260,7 +260,7 @@ fn warnc(name: &'static str, detail: impl Into<String>, hint: impl Into<String>)
 
 impl Cut {
     fn say(&self, msg: impl AsRef<str>) {
-        crate::log!(INFO, "cutover", "{}", msg.as_ref());
+        crate::log!(DEBUG, "cutover", "{}", msg.as_ref());
         if self.o.json {
             eprintln!("{}", msg.as_ref());
         } else {
@@ -541,6 +541,9 @@ impl Cut {
             }
             self.say(format!("previous cutover was rolled back; its journal is now {}", old.display()));
             self.j = new_journal(&self.o, &self.l);
+        } else if resumed && self.j.finished_at.is_some() {
+            self.say(format!("the cutover already finished at {}; nothing to do", self.j.finished_at.clone().unwrap_or_default()));
+            return self.summary();
         } else if resumed {
             let want = if self.o.offline { "offline" } else { "hub" };
             if self.j.mode != want {
@@ -763,7 +766,14 @@ impl Cut {
                     self.set_phase(id, next)?;
                 }
                 Err(msg) => {
-                    self.note(id, format!("FAILED at {}: {msg}", phase.name()));
+                    let step = match phase {
+                        Phase::Pending => "ams stop",
+                        Phase::AmsStopped => "root move",
+                        Phase::RootMoved => "secret copy",
+                        Phase::SecretsCopied => "apply",
+                        _ => "health gate",
+                    };
+                    self.note(id, format!("FAILED in {step}: {msg}"));
                     self.entry(id).error = Some(msg.clone());
                     self.save()?;
                     return self.return_to_ams(id, &spec, phase, true);
@@ -793,6 +803,11 @@ impl Cut {
                 self.save().map_err(|e| format!("{e:?}"))?;
                 std::os::unix::fs::symlink(&new, &old).map_err(|e| format!("ln -s {} {}: {e}", new.display(), old.display()))?;
                 self.note(id, format!("root moved to {} (symlink left at {})", new.display(), old.display()));
+            }
+            Err(_) if self.entry(id).root_moved && new.is_dir() => {
+                // Interrupted between the rename and the symlink.
+                std::os::unix::fs::symlink(&new, &old).map_err(|e| format!("ln -s {} {}: {e}", new.display(), old.display()))?;
+                self.note(id, format!("symlink {} restored after an interruption", old.display()));
             }
             Err(_) => {
                 // AMS never created a root (the service never ran): just create the new home.
