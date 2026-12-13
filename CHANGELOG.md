@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - 2026-12-12 21:53 — Cutover plan from AMS: parity checklist, rehearsal, rollback, phases with acceptance criteria, benchmark methods, open decisions (`docs/plan.md`).
 - 2026-12-12 21:53 — Read-only host surveys of mini, server, phm and the NY OpenWrt router (`docs/survey/`) and platform research with sources (`docs/research/`).
 
+- 2026-12-12 23:18 — Phase 0 evidence: on mini, children of `service-manager launch` (including an ad-hoc-signed venv Python) inherit service-manager's Full Disk Access, and the grant survives an atomic upgrade to a new same-identity build.
+
 ### Fixed
 
 - 2026-12-12 23:20 — Stopping a container no longer reports a false `healthy→unhealthy` health change.
