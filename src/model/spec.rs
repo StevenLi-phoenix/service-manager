@@ -20,6 +20,9 @@ pub struct ServiceSpec {
     pub exec: Exec,
     #[serde(default)]
     pub launchd: LaunchdOpts,
+    /// runtime = "docker": what container to run (architecture §5.3).
+    #[serde(default, skip_serializing_if = "DockerOpts::is_empty")]
+    pub docker: DockerOpts,
     #[serde(default)]
     pub health: Vec<HealthCheck>,
     #[serde(default)]
@@ -80,6 +83,39 @@ pub struct LaunchdOpts {
 impl Default for LaunchdOpts {
     fn default() -> Self {
         LaunchdOpts { restart: Restart::Always, throttle_s: 10, stop_timeout_s: 20, process_type: "Standard".into() }
+    }
+}
+
+/// Container parameters for `runtime = "docker"`. `exec.argv` becomes the container command
+/// (empty = the image's default), `exec.env` + `exec.secrets` its environment, `exec.workdir`
+/// its working directory, `launchd.stop_timeout_s` the stop timeout and `logs.max_bytes` /
+/// `logs.keep` the `local` log driver limits. The agent enforces the node's policy (§5.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct DockerOpts {
+    /// Image pinned by digest (`repo@sha256:…`). Required unless `container` is set.
+    pub image: Option<String>,
+    /// Manage an existing container by name instead of creating `service-manager-<id>`:
+    /// start/stop/restart/logs/observe only; it is never recreated or removed.
+    pub container: Option<String>,
+    /// `HOST_IP:HOST_PORT:CONTAINER_PORT[/tcp|udp]`; HOST_IP must be 127.0.0.1 or a tailnet IP.
+    pub ports: Vec<String>,
+    /// `volume-name:/path[:ro]` or `/host/path:/path[:ro]` (host path under the node's allowed roots).
+    pub volumes: Vec<String>,
+    /// A user-defined network name (default bridge). `host` and `container:*` are refused.
+    pub network: Option<String>,
+    /// Capabilities to add back after `CapDrop = ALL` (node allowlist).
+    pub cap_add: Vec<String>,
+    /// Device paths (node allowlist), e.g. `/dev/dri`.
+    pub devices: Vec<String>,
+    pub user: Option<String>,
+    /// Docker restart policy; default follows `launchd.restart` (always → unless-stopped).
+    pub restart: Option<Restart>,
+}
+
+impl DockerOpts {
+    pub fn is_empty(&self) -> bool {
+        *self == DockerOpts::default()
     }
 }
 
@@ -194,8 +230,12 @@ impl ServiceSpec {
         if !crate::util::valid_id(&self.id) {
             return Err(format!("id {:?}: must match ^[a-z][a-z0-9-]{{0,31}}$", self.id));
         }
-        if self.exec.argv.is_empty() {
-            return Err(format!("{}: exec.argv is empty", self.id));
+        match self.runtime {
+            RuntimeKind::Launchd if self.exec.argv.is_empty() => return Err(format!("{}: exec.argv is empty", self.id)),
+            RuntimeKind::Docker if self.docker.image.is_none() && self.docker.container.is_none() => {
+                return Err(format!("{}: docker.image or docker.container is required", self.id));
+            }
+            _ => {}
         }
         for s in &self.exec.secrets {
             if !crate::launch::valid_secret_name(s) {
