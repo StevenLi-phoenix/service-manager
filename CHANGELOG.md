@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and entry times are America/New_York, and the project will use [Semantic Versioning](https://semver.org/) once it ships code.
+All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); entry times are America/New_York (hh:mm). The project will use [Semantic Versioning](https://semver.org/) once it ships code.
 
 ## [Unreleased]
 
