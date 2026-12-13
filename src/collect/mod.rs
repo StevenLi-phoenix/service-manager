@@ -34,7 +34,7 @@ pub enum Kind {
 pub struct Series {
     pub name: String,
     /// Sorted (key, value) pairs from closed sets: core index, mount, iface, device, sensor, service.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<(String, String)>,
     pub unit: String,
     pub kind: Kind,
