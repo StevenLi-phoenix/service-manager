@@ -2,7 +2,7 @@
 
 # service-manager
 
-一个轻量、跨平台的服务与基础设施管理器，管一个 tailnet 上的几台机器：macOS 上的原生服务作为 LaunchAgent 交给 launchd 监管，Linux 上的负载跑在 Docker 里，一个 hub 保存指标历史、给 AI agent 订阅的结构化事件日志和确定性告警。它替代 AMS（`agent-managed-services`）。
+一个轻量、跨平台的服务与基础设施管理器，管一个 tailnet 上的几台机器：macOS 上的原生服务作为 LaunchAgent 交给 launchd 监管，Linux 上的负载跑在 Docker 里，一个 hub 保存指标历史、给 AI agent 订阅的结构化事件日志和确定性告警。它替代 AMS（本仓库原名 `agent-managed-services`）。
 
 **状态：已上线。** 2026-12-13 起 mini 上的 11 个服务由 service-manager 管理（`cutover-from-ams` 完成，AMS 已停，2026-12-27 前可 `--rollback`）；hub 跑在 openwrt，mini、server、phm、openwrt 四个节点有 agent，告警发给 DSH。本仓库的历史接在 AMS 之后：AMS 的 Python 实现最后一版是 tag `ams-final`（分支 `ams-legacy`，只供回退），其后的提交是 service-manager。
 

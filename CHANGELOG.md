@@ -6,7 +6,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- 2026-12-13 01:12 — Repository: service-manager's history now continues agent-managed-services (grafted after a commit that retires the Python AMS tree; last AMS state is tag `ams-final`, branch `ams-legacy`). The separate service-manager repository is archived.
+- 2026-12-13 01:20 — warn: mini, phm and racknerd send to the hub's `/escalate` (per-host `ingest:warn` tokens) instead of the retired AMS intake; n8 and laptop follow when they are online.
+
+- 2026-12-13 01:12 — Repository: service-manager's history now continues agent-managed-services (grafted after a commit that retires the Python AMS tree; last AMS state is tag `ams-final`, branch `ams-legacy`). The repository was then renamed from agent-managed-services to service-manager (GitHub redirects the old name); the earlier separate service-manager repository was deleted.
 - 2026-12-13 00:35 — Cutover: mini's 11 services moved from AMS to service-manager (`cutover-from-ams`), AMS stopped with a 14-day rollback window; DSH operates services through the CLI and receives alerts from the hub (sinks dsh, notify, log).
 - 2026-12-13 00:24 — openwrt: hub and agent data on the eMMC data partition `/mnt/mmcblk2p4/service-manager/`, not the USB disk; `hub --keep` sets retention per tier.
 
