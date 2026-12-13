@@ -1,5 +1,5 @@
 //! `service-manager doctor`: local checks that explain why something does not work.
-//! Checks: binary path and (macOS) signing identity, Full Disk Access probe, agent job loaded,
+//! Checks: binary path and (macOS) signing identity, Full Disk Access probe, controller job loaded,
 //! token file permissions, hub reachable, clock skew against the hub.
 //! The FDA probe opens `~/Library/Safari` (a TCC-protected directory) and never touches /Volumes.
 
@@ -17,7 +17,7 @@ use crate::paths;
 
 pub const IDENTIFIER: &str = "app.lishuyu.service-manager";
 pub const TEAM: &str = "88U7V98QAC";
-pub const AGENT_LABEL: &str = "app.lishuyu.service-manager.agent";
+pub const CONTROLLER_LABEL: &str = "app.lishuyu.service-manager.controller";
 
 #[derive(Debug, Serialize)]
 pub struct Check {
@@ -73,7 +73,7 @@ pub fn run(p: &mut lexopt::Parser) -> Result<(), CtlError> {
             )
         });
     }
-    checks.push(agent_check());
+    checks.push(controller_check());
     checks.push(token_check());
     if !a.flag("offline") {
         checks.extend(hub_checks(&a));
@@ -152,40 +152,40 @@ pub fn fda_probe() -> (bool, String) {
     }
 }
 
-fn agent_check() -> Check {
+fn controller_check() -> Check {
     if cfg!(target_os = "macos") {
         let uid = unsafe { libc::getuid() };
-        let target = format!("gui/{uid}/{AGENT_LABEL}");
+        let target = format!("gui/{uid}/{CONTROLLER_LABEL}");
         match Command::new("launchctl").args(["print", &target]).output() {
             Ok(o) if o.status.success() => {
                 let text = String::from_utf8_lossy(&o.stdout);
                 let pid = text.lines().find_map(|l| l.trim().strip_prefix("pid = ")).map(str::to_string);
                 match pid {
-                    Some(pid) => ok("agent", format!("{target} running, pid {pid}")),
-                    None => warn("agent", format!("{target} loaded but not running"), format!("launchctl kickstart {target}; logs in ~/srv/logs/service-manager/")),
+                    Some(pid) => ok("controller", format!("{target} running, pid {pid}")),
+                    None => warn("controller", format!("{target} loaded but not running"), format!("launchctl kickstart {target}; logs in ~/srv/logs/service-manager/")),
                 }
             }
             Ok(_) => fail(
-                "agent",
+                "controller",
                 format!("{target} not loaded"),
-                format!("launchctl bootstrap gui/{uid} ~/Library/LaunchAgents/{AGENT_LABEL}.plist (deploy/install-macos.sh writes it)"),
+                format!("launchctl bootstrap gui/{uid} ~/Library/LaunchAgents/{CONTROLLER_LABEL}.plist (deploy/install-macos.sh writes it)"),
             ),
-            Err(e) => warn("agent", format!("launchctl: {e}"), ""),
+            Err(e) => warn("controller", format!("launchctl: {e}"), ""),
         }
-    } else if Path::new("/etc/init.d/service-manager-agent").exists() && !Path::new("/run/systemd/system").exists() {
-        match Command::new("ubus").args(["call", "service", "list", r#"{"name":"service-manager-agent"}"#]).output() {
-            Ok(o) if String::from_utf8_lossy(&o.stdout).contains("\"running\": true") => ok("agent", "procd service-manager-agent running"),
-            _ => fail("agent", "procd service-manager-agent not running", "/etc/init.d/service-manager-agent start; logread -e service-manager"),
+    } else if Path::new("/etc/init.d/service-manager-controller").exists() && !Path::new("/run/systemd/system").exists() {
+        match Command::new("ubus").args(["call", "service", "list", r#"{"name":"service-manager-controller"}"#]).output() {
+            Ok(o) if String::from_utf8_lossy(&o.stdout).contains("\"running\": true") => ok("controller", "procd service-manager-controller running"),
+            _ => fail("controller", "procd service-manager-controller not running", "/etc/init.d/service-manager-controller start; logread -e service-manager"),
         }
     } else {
-        match Command::new("systemctl").args(["is-active", "service-manager-agent"]).output() {
-            Ok(o) if o.status.success() => ok("agent", "systemd service-manager-agent active"),
+        match Command::new("systemctl").args(["is-active", "service-manager-controller"]).output() {
+            Ok(o) if o.status.success() => ok("controller", "systemd service-manager-controller active"),
             Ok(o) => fail(
-                "agent",
-                format!("systemd service-manager-agent {}", String::from_utf8_lossy(&o.stdout).trim()),
-                "systemctl start service-manager-agent; journalctl -u service-manager-agent -n 50",
+                "controller",
+                format!("systemd service-manager-controller {}", String::from_utf8_lossy(&o.stdout).trim()),
+                "systemctl start service-manager-controller; journalctl -u service-manager-controller -n 50",
             ),
-            Err(e) => warn("agent", format!("systemctl: {e}"), ""),
+            Err(e) => warn("controller", format!("systemctl: {e}"), ""),
         }
     }
 }

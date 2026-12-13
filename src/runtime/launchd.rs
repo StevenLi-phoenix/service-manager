@@ -2,7 +2,7 @@
 //! `gui/<uid>` domain, lenient parsers for `launchctl print` / `list`, and a kqueue exit
 //! watcher. Semantics were measured in Phase 0 (docs/evidence/phase0-launchd.md).
 //!
-//! Every call takes a label that must start with this agent's prefix: labels outside the
+//! Every call takes a label that must start with this controller's prefix: labels outside the
 //! prefix belong to someone else and are never touched.
 
 use std::collections::HashMap;
@@ -89,11 +89,11 @@ pub fn service_plist(p: &ServicePlist<'_>) -> String {
     o
 }
 
-/// The agent's own LaunchAgent: `[bin, agent]`, always kept alive.
-pub fn agent_plist(label: &str, bin: &Path, log: &Path, state_dir: Option<&Path>) -> String {
+/// The controller's own LaunchAgent: `[bin, controller]`, always kept alive.
+pub fn controller_plist(label: &str, bin: &Path, log: &Path, state_dir: Option<&Path>) -> String {
     let mut o = String::from(HEAD);
     kv_str(&mut o, "Label", label);
-    args(&mut o, &[&bin.display().to_string(), "agent"]);
+    args(&mut o, &[&bin.display().to_string(), "controller"]);
     env(&mut o, state_dir);
     kv_bool(&mut o, "RunAtLoad", true);
     kv_bool(&mut o, "KeepAlive", true);
@@ -417,11 +417,11 @@ mod tests {
         }
         let with_env = service_plist(&ServicePlist { state_dir: Some(Path::new("/tmp/a&b")), ..ServicePlistDefaults::get() });
         assert!(with_env.contains("<key>SERVICE_MANAGER_STATE_DIR</key>\n\t\t<string>/tmp/a&amp;b</string>"));
-        let agent = agent_plist("app.lishuyu.service-manager.agent", Path::new("/x/service-manager"), Path::new("/x/agent.log"), None);
-        let f = d.join("agent.plist");
-        std::fs::write(&f, &agent).unwrap();
+        let controller = controller_plist("app.lishuyu.service-manager.controller", Path::new("/x/service-manager"), Path::new("/x/controller.log"), None);
+        let f = d.join("controller.plist");
+        std::fs::write(&f, &controller).unwrap();
         assert!(std::process::Command::new("/usr/bin/plutil").arg("-lint").arg("-s").arg(&f).status().unwrap().success());
-        assert!(agent.contains("<string>agent</string>"));
+        assert!(controller.contains("<string>controller</string>"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -109,7 +109,7 @@ fn not_here(rt: RuntimeKind) -> OpError {
     OpError::rejected(format!("{rt:?} runtime is not available on this node"))
 }
 
-/// Creates or updates a service (idempotent). The declaration is cached first, so the agent
+/// Creates or updates a service (idempotent). The declaration is cached first, so the controller
 /// keeps managing it with the hub down even if converging fails.
 pub async fn apply(core: &Rc<Core>, spec: ServiceSpec, revision: i64) -> OpResult {
     check_spec(core, &spec)?;
@@ -134,7 +134,7 @@ pub async fn apply(core: &Rc<Core>, spec: ServiceSpec, revision: i64) -> OpResul
             "node.tcc_missing",
             crate::model::event::Severity::Warning,
             &spec.id,
-            "agent",
+            "controller",
             json!({"permission": "fda", "hint": "System Settings → Privacy & Security → Full Disk Access → add the service-manager binary"}),
         );
     }

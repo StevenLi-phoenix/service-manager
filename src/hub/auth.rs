@@ -3,7 +3,7 @@
 //! Scopes: `admin` (everything), `read`, `events`, `logs`, `processes`,
 //! `operate` / `operate:<id>,<id>` / `operate:*`, `deploy` / `deploy:<id>,...`,
 //! `ingest:<source>` (writes `external.<source>.*`; `ingest:warn` = the `/escalate` compat path),
-//! `node:<name>` (agent: push its own data, take its own commands).
+//! `node:<name>` (controller: push its own data, take its own commands).
 
 use base64::Engine;
 use sha2::{Digest, Sha256};
@@ -111,7 +111,7 @@ impl Auth {
         self.admin() || self.scopes.iter().any(|s| s.strip_prefix("ingest:").is_some_and(|x| x == source || x == "*"))
     }
 
-    /// Node names this token may act as an agent for.
+    /// Node names this token may act as an controller for.
     pub fn nodes(&self) -> Vec<&str> {
         self.scopes.iter().filter_map(|s| s.strip_prefix("node:")).collect()
     }

@@ -1,5 +1,5 @@
 //! Declarations (TOML on disk, JSON on the wire). `service-manager apply -f <dir>` sends them to
-//! the hub, which keeps revisions and delivers them to the owning node's agent.
+//! the hub, which keeps revisions and delivers them to the owning node's controller.
 
 use std::collections::BTreeMap;
 
@@ -29,7 +29,7 @@ pub struct ServiceSpec {
     pub logs: LogOpts,
     #[serde(default)]
     pub stop: StopOpts,
-    /// TCC services the service needs on macOS (e.g. ["fda"]); the agent checks and reports.
+    /// TCC services the service needs on macOS (e.g. ["fda"]); the controller checks and reports.
     #[serde(default)]
     pub tcc: Vec<String>,
     /// Ids of services this one needs (informational; launchd has no ordering).
@@ -89,7 +89,7 @@ impl Default for LaunchdOpts {
 /// Container parameters for `runtime = "docker"`. `exec.argv` becomes the container command
 /// (empty = the image's default), `exec.env` + `exec.secrets` its environment, `exec.workdir`
 /// its working directory, `launchd.stop_timeout_s` the stop timeout and `logs.max_bytes` /
-/// `logs.keep` the `local` log driver limits. The agent enforces the node's policy (§5.3).
+/// `logs.keep` the `local` log driver limits. The controller enforces the node's policy (§5.3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct DockerOpts {

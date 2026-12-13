@@ -1,12 +1,12 @@
-//! Agent sources (architecture §8): health checks, LogGate log source, cert, tailscale, systemd,
-//! command, launchd observer. Owner: agent-sources. agent-core only uses the items below.
+//! Controller sources (architecture §8): health checks, LogGate log source, cert, tailscale, systemd,
+//! command, launchd observer. Owner: controller-sources. controller-core only uses the items below.
 //!
-//! Contract with agent-core:
-//! - agent-core owns the tokio runtime (current_thread), the event queue and the push loop.
-//! - Sources emit through `Emit` (an unbounded channel of finished `Event`s; agent-core fills
+//! Contract with controller-core:
+//! - controller-core owns the tokio runtime (current_thread), the event queue and the push loop.
+//! - Sources emit through `Emit` (an unbounded channel of finished `Event`s; controller-core fills
 //!   `seq`/`node` if missing). Each source runs as its own task; a slow or failing source must not
 //!   delay others. Release builds use `panic = "abort"`: never panic on external input.
-//! - Service log files are `~/srv/logs/<id>/{stdout,stderr}.log` on macOS (agent-core rotates them
+//! - Service log files are `~/srv/logs/<id>/{stdout,stderr}.log` on macOS (controller-core rotates them
 //!   with copytruncate, so a tailer must handle truncation). Docker logs come from the Docker API.
 //!
 //! Layout and what each piece ports from AMS (ec9baac) / ams-watch:
@@ -27,7 +27,7 @@
 //! Every source is its own tokio task; every run has a timeout; blocking file I/O runs on the
 //! blocking pool; a failing run marks only that source `failing` (`source.unavailable`, then
 //! `source.recovered`) and backs off (§8.1, §13).
-// Until agent-core wires `Sources` in, most of this tree is unreachable from `main`.
+// Until controller-core wires `Sources` in, most of this tree is unreachable from `main`.
 #![allow(dead_code)]
 
 pub mod cert;
@@ -57,7 +57,7 @@ use crate::util::{INFO, WARN, now_ms};
 
 pub type Emit = tokio::sync::mpsc::UnboundedSender<Event>;
 
-/// Where a service's logs come from, decided by agent-core's runtime adapter.
+/// Where a service's logs come from, decided by controller-core's runtime adapter.
 #[derive(Debug, Clone)]
 pub enum LogInput {
     Files(Vec<std::path::PathBuf>),
@@ -227,7 +227,7 @@ impl Sources {
                     let p = logsrc::Processor::new(&name, false, &c.format, c.gate);
                     spawn(&self.rt, &what, logsrc::run_files(ctx.clone(), c.paths, p, logsrc::POLL))
                 }
-                k => return Err(format!("unknown source kind {k:?} (system/docker are agent-core; webhook/escalate are hub)")),
+                k => return Err(format!("unknown source kind {k:?} (system/docker are controller-core; webhook/escalate are hub)")),
             })
         })();
         match started {
@@ -240,7 +240,7 @@ impl Sources {
         }
     }
 
-    /// (Re)configure a service's health checks and log source. Called on apply and on agent start.
+    /// (Re)configure a service's health checks and log source. Called on apply and on controller start.
     pub fn apply_service(&mut self, spec: &ServiceSpec, logs: LogInput) {
         let id = spec.id.clone();
         let run_checks = spec.desired == Desired::Running;
@@ -309,7 +309,7 @@ impl Sources {
         }
     }
 
-    /// agent-core reports runtime transitions so health checks restart their start grace on (re)start.
+    /// controller-core reports runtime transitions so health checks restart their start grace on (re)start.
     pub fn service_started(&mut self, id: &str) {
         if let Some(e) = self.services.get(id) {
             let now = now_ms();
@@ -331,7 +331,7 @@ impl Sources {
     }
 
     /// Latest gauges of all sources (cert days left, queue ages, log line counters, Caddy and
-    /// Prometheus series). agent-core may sample these into its metric frames.
+    /// Prometheus series). controller-core may sample these into its metric frames.
     pub fn gauges(&self) -> Vec<Gauge> {
         lock(&self.shared.gauges).values().flatten().cloned().collect()
     }

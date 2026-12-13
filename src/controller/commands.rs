@@ -1,6 +1,6 @@
-//! Commands from the hub: long poll `/v1/agent/commands`, execute each one in its own task,
+//! Commands from the hub: long poll `/v1/controller/commands`, execute each one in its own task,
 //! post a `CommandResult`. Expired commands are answered `expired` without running. The
-//! cursor (last command id seen) is persisted so a restarted agent does not re-run commands.
+//! cursor (last command id seen) is persisted so a restarted controller does not re-run commands.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -38,7 +38,7 @@ pub async fn execute(core: &Rc<Core>, cmd: Command) -> CommandResult {
     let k = kind(&cmd.body);
     if cmd.expires_at_ms < now_ms() {
         log!(WARN, "command", "{} {k}: expired at {}; not executed", cmd.id, crate::util::rfc3339(cmd.expires_at_ms));
-        return CommandResult { id: cmd.id, status: "expired".into(), message: Some("expired before it reached the agent".into()), output: Value::Null };
+        return CommandResult { id: cmd.id, status: "expired".into(), message: Some("expired before it reached the controller".into()), output: Value::Null };
     }
     log!(INFO, "command", "{} {k}: start{}", cmd.id, cmd.operation.as_deref().map(|o| format!(" (operation {o})")).unwrap_or_default());
     let r = run(core, cmd.body).await;
@@ -153,7 +153,7 @@ pub fn secret_check(core: &Core, id: &str) -> Value {
 async fn post_result(hub: &HubClient, res: &CommandResult) {
     let mut b = Backoff::new(Duration::from_secs(30));
     for attempt in 1..=8 {
-        match hub.post::<_, Value>("/v1/agent/results", res, Duration::from_secs(15)).await {
+        match hub.post::<_, Value>("/v1/controller/results", res, Duration::from_secs(15)).await {
             Ok(_) => return,
             Err(e) => {
                 log!(WARN, "command", "{}: posting result (attempt {attempt}): {e}", res.id);
@@ -170,7 +170,7 @@ pub async fn poll_loop(core: Rc<Core>, hub: HubClient) {
     let mut backoff = Backoff::new(Duration::from_secs(60));
     log!(INFO, "command", "polling for commands after {cursor}");
     loop {
-        let path = format!("/v1/agent/commands?after={cursor}&wait=25");
+        let path = format!("/v1/controller/commands?after={cursor}&wait=25");
         match hub.get::<Vec<Command>>(&path, Duration::from_secs(40)).await {
             Ok(cmds) => {
                 backoff.reset();

@@ -576,7 +576,7 @@ fn cutover_preflight_blocks_on_problems() {
 fn cutover_through_stub_hub() {
     let f = Fixture::new("hub");
     f.import();
-    std::fs::write(f.home.join("fakelaunchd/job.app.lishuyu.service-manager.agent"), "77\n").unwrap();
+    std::fs::write(f.home.join("fakelaunchd/job.app.lishuyu.service-manager.controller"), "77\n").unwrap();
     let applied = Arc::new(Mutex::new(Vec::<Value>::new()));
     let fl = f.home.join("fakelaunchd");
     let (port, _rt) = stub_hub(applied.clone(), fl);
@@ -597,7 +597,7 @@ fn cutover_through_stub_hub() {
     assert!(!f.job("app.lishuyu.ams"));
 }
 
-/// Minimal hub: /v1/state, /v1/silences, /v1/apply (plays the agent by loading the fake launchd
+/// Minimal hub: /v1/state, /v1/silences, /v1/apply (plays the controller by loading the fake launchd
 /// job), DELETE /v1/services/<id>.
 fn stub_hub(applied: Arc<Mutex<Vec<Value>>>, fl: PathBuf) -> (u16, std::thread::JoinHandle<()>) {
     use axum::extract::{Path as AxPath, State};

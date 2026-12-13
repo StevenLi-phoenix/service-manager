@@ -1,6 +1,6 @@
-//! Test harness for `service-manager agent`: a fake hub (axum on an ephemeral port, its own
+//! Test harness for `service-manager controller`: a fake hub (axum on an ephemeral port, its own
 //! thread and runtime) that records hellos, pushes and results and serves queued commands, and
-//! an agent process with a temporary state directory.
+//! an controller process with a temporary state directory.
 #![allow(dead_code)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -99,10 +99,10 @@ impl FakeHub {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             rt.block_on(async move {
                 let app = Router::new()
-                    .route("/v1/agent/hello", post(hello))
-                    .route("/v1/agent/push", post(push))
-                    .route("/v1/agent/commands", get(commands))
-                    .route("/v1/agent/results", post(results))
+                    .route("/v1/controller/hello", post(hello))
+                    .route("/v1/controller/push", post(push))
+                    .route("/v1/controller/commands", get(commands))
+                    .route("/v1/controller/results", post(results))
                     .route("/v1/specs", get(specs))
                     .with_state(st2);
                 let l = tokio::net::TcpListener::from_std(l).unwrap();
@@ -174,7 +174,7 @@ impl FakeHub {
     }
 }
 
-pub struct Agent {
+pub struct Controller {
     pub child: Option<Child>,
     pub dir: PathBuf,
 }
@@ -188,10 +188,10 @@ pub fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
-impl Agent {
-    /// Prepares `<dir>/state` with agent.toml (`extra` appended) and a 0600 token.
-    pub fn prepare(name: &str, hub: &str, extra: &str) -> Agent {
-        let dir = std::env::temp_dir().join(format!("sm-agent-{name}-{}", std::process::id()));
+impl Controller {
+    /// Prepares `<dir>/state` with controller.toml (`extra` appended) and a 0600 token.
+    pub fn prepare(name: &str, hub: &str, extra: &str) -> Controller {
+        let dir = std::env::temp_dir().join(format!("sm-controller-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         mkdir(&dir.join("state"));
         let toml = format!(
@@ -199,11 +199,11 @@ impl Agent {
             dir.join("logs").display(),
             dir.join("LaunchAgents").display()
         );
-        std::fs::write(dir.join("state/agent.toml"), toml).unwrap();
+        std::fs::write(dir.join("state/controller.toml"), toml).unwrap();
         let tok = dir.join("state/token");
         std::fs::write(&tok, "test-token\n").unwrap();
         std::fs::set_permissions(&tok, std::fs::Permissions::from_mode(0o600)).unwrap();
-        Agent { child: None, dir }
+        Controller { child: None, dir }
     }
 
     pub fn state(&self) -> PathBuf {
@@ -212,17 +212,17 @@ impl Agent {
 
     pub fn cmd(&self) -> Command {
         let mut c = Command::new(BIN);
-        c.args(["agent", "--state"]).arg(self.state()).env("SERVICE_MANAGER_LOG", "debug");
+        c.args(["controller", "--state"]).arg(self.state()).env("SERVICE_MANAGER_LOG", "debug");
         c
     }
 
     pub fn spawn(&mut self) {
-        let log = std::fs::File::create(self.dir.join("agent.log")).unwrap();
+        let log = std::fs::File::create(self.dir.join("controller.log")).unwrap();
         self.child = Some(self.cmd().stdout(Stdio::null()).stderr(log).spawn().unwrap());
     }
 
     pub fn log(&self) -> String {
-        std::fs::read_to_string(self.dir.join("agent.log")).unwrap_or_default()
+        std::fs::read_to_string(self.dir.join("controller.log")).unwrap_or_default()
     }
 
     pub fn stop(&mut self) -> Option<std::process::ExitStatus> {
@@ -240,13 +240,13 @@ impl Agent {
     }
 }
 
-impl Drop for Agent {
+impl Drop for Controller {
     fn drop(&mut self) {
         self.stop();
         if !std::thread::panicking() {
             let _ = std::fs::remove_dir_all(&self.dir);
         } else {
-            eprintln!("agent log kept at {}", self.dir.join("agent.log").display());
+            eprintln!("controller log kept at {}", self.dir.join("controller.log").display());
         }
     }
 }

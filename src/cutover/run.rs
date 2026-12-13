@@ -6,7 +6,7 @@
 //!   pending → ams_stopped (`ams ctl stop`, wait for exit, wait for its ports to be free)
 //!           → root_moved (`<ams-state>/services/<id>/root` renamed to `~/srv/var/<id>`, symlink left)
 //!           → secrets_copied (AMS secret files copied by name into service-manager's store)
-//!           → applied (hub: `POST /v1/apply`, the agent bootstraps the LaunchAgent;
+//!           → applied (hub: `POST /v1/apply`, the controller bootstraps the LaunchAgent;
 //!                      `--offline`: launch.json + plist written here and `launchctl bootstrap`)
 //!           → done (job running + health gate: grace, then 3 consecutive passing probes)
 //! A service that fails a step after `pending` goes back to AMS on its own (service-manager side
@@ -177,8 +177,8 @@ pub fn main(p: &mut lexopt::Parser) -> Result<i32, CtlError> {
     let only = a.val("only").map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect::<Vec<_>>());
     let skip: BTreeSet<String> = a.vals("skip-check").iter().flat_map(|s| s.split(',').map(|x| x.trim().to_string())).collect();
     for s in &skip {
-        if !["codesign", "fda", "agent", "ports"].contains(&s.as_str()) {
-            return Err(usage(format!("--skip-check {s:?}: expected codesign, fda, agent or ports")));
+        if !["codesign", "fda", "controller", "ports"].contains(&s.as_str()) {
+            return Err(usage(format!("--skip-check {s:?}: expected codesign, fda, controller or ports")));
         }
     }
     let o = Opts {
@@ -399,14 +399,14 @@ impl Cut {
         } else {
             c.push(self.fda_probe());
         }
-        let agent = launchd::print(doctor::AGENT_LABEL);
-        if self.o.skip.contains("agent") {
-            c.push(warnc("agent", "skipped", ""));
+        let controller = launchd::print(doctor::CONTROLLER_LABEL);
+        if self.o.skip.contains("controller") {
+            c.push(warnc("controller", "skipped", ""));
         } else {
-            match (agent.pid(), self.o.offline) {
-                (Some(pid), _) => c.push(okc("agent", format!("{} pid {pid}", doctor::AGENT_LABEL))),
-                (None, true) => c.push(warnc("agent", format!("{} not running (not needed with --offline)", doctor::AGENT_LABEL), "")),
-                (None, false) => c.push(fail("agent", format!("{} not running", doctor::AGENT_LABEL), "start it (deploy/install-macos.sh) or use --offline")),
+            match (controller.pid(), self.o.offline) {
+                (Some(pid), _) => c.push(okc("controller", format!("{} pid {pid}", doctor::CONTROLLER_LABEL))),
+                (None, true) => c.push(warnc("controller", format!("{} not running (not needed with --offline)", doctor::CONTROLLER_LABEL), "")),
+                (None, false) => c.push(fail("controller", format!("{} not running", doctor::CONTROLLER_LABEL), "start it (deploy/install-macos.sh) or use --offline")),
             }
         }
         match &self.hub {
@@ -578,7 +578,7 @@ impl Cut {
             return Ok(if failed { 1 } else { 0 });
         }
         if failed {
-            return Err(CtlError::failed("preflight failed; nothing was changed", "fix the failing checks above (or --skip-check NAME for codesign/fda/agent/ports when you know why), then run again"));
+            return Err(CtlError::failed("preflight failed; nothing was changed", "fix the failing checks above (or --skip-check NAME for codesign/fda/controller/ports when you know why), then run again"));
         }
         self.save()?;
         self.window_start()?;
@@ -648,7 +648,7 @@ impl Cut {
                 lines.push(format!("  copy secrets {} → {}", spec.exec.secrets.join(","), self.l.state.join("secrets").join(id).display()));
             }
             if self.hub.is_some() {
-                lines.push(format!("  hub: POST /v1/apply {id} (agent bootstraps {})", self.label(id)));
+                lines.push(format!("  hub: POST /v1/apply {id} (controller bootstraps {})", self.label(id)));
             } else {
                 lines.push(format!(
                     "  write {}/services/{id}/launch.json and {}/{}.plist; launchctl {}",
@@ -862,7 +862,7 @@ impl Cut {
             self.note(id, format!("applied through the hub ({})", h.client.base.display()));
             return Ok(());
         }
-        // Offline: realize the declaration here, the way the agent would (architecture §5.2).
+        // Offline: realize the declaration here, the way the controller would (architecture §5.2).
         let label = self.label(id);
         let svc_dir = self.l.state.join("services").join(id);
         super::mkdir_mode(&self.l.state, 0o700)?;
@@ -927,7 +927,7 @@ impl Cut {
         let label = self.label(id);
         let grace = Duration::from_secs(spec.health.iter().map(|h| h.start_grace_s).max().unwrap_or(0) as u64);
         let deadline = Instant::now() + grace + self.o.gate_timeout;
-        // 1. the job is loaded and has a pid (the agent bootstraps it in hub mode).
+        // 1. the job is loaded and has a pid (the controller bootstraps it in hub mode).
         let mut pid = None;
         while pid.is_none() {
             pid = launchd::print(&label).pid();
@@ -1227,7 +1227,7 @@ fn expect_ok(expect: &str, code: u16) -> bool {
     })
 }
 
-/// One health probe from this machine (same semantics as the agent's checks).
+/// One health probe from this machine (same semantics as the controller's checks).
 pub fn probe(h: &HealthCheck) -> Result<(), String> {
     let timeout = Duration::from_secs(h.timeout_s.max(1) as u64);
     match h.kind.as_str() {

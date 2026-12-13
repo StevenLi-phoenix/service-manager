@@ -1,4 +1,4 @@
-//! `service-manager agent` against a fake hub.
+//! `service-manager controller` against a fake hub.
 //!
 //! - `refuses_loose_token`: the token file must be 0600 and ours.
 //! - `commands_against_fake_hub` (macOS): apply writes launch.json / secrets / plist correctly,
@@ -6,13 +6,13 @@
 //!   columns and a snapshot. launchctl is replaced by /usr/bin/true, so nothing is loaded.
 //! - `launchd_end_to_end` (macOS, #[ignore]): a real LaunchAgent with a temporary
 //!   `app.lishuyu.service-manager.p1test.<rand>` label: start, restart, stop, remove.
-//!   Run with `cargo test --test agent -- --ignored`.
+//!   Run with `cargo test --test controller -- --ignored`.
 
-mod agent_util;
+mod controller_util;
 
 use std::time::Duration;
 
-use agent_util::*;
+use controller_util::*;
 #[cfg(target_os = "macos")]
 use base64::Engine;
 #[cfg(target_os = "macos")]
@@ -21,7 +21,7 @@ use serde_json::json;
 #[test]
 fn refuses_loose_token() {
     let hub = FakeHub::start();
-    let a = Agent::prepare("loosetoken", &hub.url, "");
+    let a = Controller::prepare("loosetoken", &hub.url, "");
     let tok = a.state().join("token");
     std::fs::set_permissions(&tok, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
     let out = a.cmd().output().unwrap();
@@ -33,7 +33,7 @@ fn refuses_loose_token() {
 #[test]
 fn commands_against_fake_hub() {
     let hub = FakeHub::start();
-    let mut a = Agent::prepare("cmds", &hub.url, "launchctl = \"/usr/bin/true\"\nbin = \"/opt/sm/service-manager\"\n");
+    let mut a = Controller::prepare("cmds", &hub.url, "launchctl = \"/usr/bin/true\"\nbin = \"/opt/sm/service-manager\"\n");
     // Log files the Logs command will read.
     let logs = a.dir.join("logs/websvc");
     std::fs::create_dir_all(&logs).unwrap();
@@ -139,10 +139,10 @@ fn commands_against_fake_hub() {
         assert_eq!(svc["desired"], "stopped");
         assert_eq!(svc["spec_revision"], 6);
     }
-    // Restart of the agent: numbering continues and the cached declaration is still managed.
+    // Restart of the controller: numbering continues and the cached declaration is still managed.
     let before = hub.st.lock().unwrap().pushes.iter().map(|p| p["batch"].as_u64().unwrap()).max().unwrap();
     let st = a.stop().unwrap();
-    assert!(st.success(), "agent exit: {st:?}\n{}", a.log());
+    assert!(st.success(), "controller exit: {st:?}\n{}", a.log());
     let n = hub.st.lock().unwrap().pushes.len();
     a.spawn();
     hub.wait_pushes(n + 2, Duration::from_secs(10));
@@ -163,7 +163,7 @@ fn launchd_end_to_end() {
     let prefix = "app.lishuyu.service-manager.p1test";
     let label = format!("{prefix}.{id}");
     let hub = FakeHub::start();
-    let mut a = Agent::prepare(&format!("e2e-{id}"), &hub.url, &format!("label_prefix = \"{prefix}\"\nbin = \"{BIN}\"\n"));
+    let mut a = Controller::prepare(&format!("e2e-{id}"), &hub.url, &format!("label_prefix = \"{prefix}\"\nbin = \"{BIN}\"\n"));
     struct Cleanup(String, std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -199,7 +199,7 @@ fn launchd_end_to_end() {
     assert_ne!(pid1, pid2);
     assert!(hub.events().iter().all(|e| e["type"] != "service.crashed"), "a requested restart is not a crash");
 
-    // An unexpected exit: KeepAlive relaunches it, the agent reports crashed + restarted.
+    // An unexpected exit: KeepAlive relaunches it, the controller reports crashed + restarted.
     unsafe { libc::kill(pid2 as i32, libc::SIGKILL) };
     let crashed = hub.wait_event("service.crashed", &id, Duration::from_secs(20));
     assert_eq!(crashed["data"]["signal"], 9);
@@ -234,7 +234,7 @@ fn launchd_end_to_end() {
 fn need_schema_resends_the_batch_with_columns() {
     let hub = FakeHub::start();
     hub.st.lock().unwrap().need_schema_once = true;
-    let mut a = Agent::prepare("schema", &hub.url, "");
+    let mut a = Controller::prepare("schema", &hub.url, "");
     a.spawn();
     hub.wait_pushes(3, Duration::from_secs(15));
     let g = hub.st.lock().unwrap();
@@ -249,7 +249,7 @@ fn need_schema_resends_the_batch_with_columns() {
 #[test]
 fn spooled_batches_replay_in_order_after_a_hub_outage() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let mut a = Agent::prepare("replay", &format!("http://127.0.0.1:{port}"), "");
+    let mut a = Controller::prepare("replay", &format!("http://127.0.0.1:{port}"), "");
     a.spawn();
     std::thread::sleep(Duration::from_millis(3500));
     let spooled = std::fs::read_dir(a.state().join("spool")).unwrap().count();

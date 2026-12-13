@@ -1,4 +1,4 @@
-//! HTTP API (architecture §4 agent protocol, §10 query/operate). JSON in and out; errors are
+//! HTTP API (architecture §4 controller protocol, §10 query/operate). JSON in and out; errors are
 //! `{"error": "..."}` with a meaningful status.
 
 use std::collections::{HashMap, VecDeque};
@@ -69,10 +69,10 @@ fn status_json(code: u16, v: Value) -> Response {
 pub fn router(hub: H) -> Router {
     Router::new()
         .route("/healthz", get(|| async { Json(json!({ "ok": true })) }))
-        .route("/v1/agent/hello", post(agent_hello))
-        .route("/v1/agent/push", post(agent_push))
-        .route("/v1/agent/commands", get(agent_commands))
-        .route("/v1/agent/results", post(agent_results))
+        .route("/v1/controller/hello", post(controller_hello))
+        .route("/v1/controller/push", post(controller_push))
+        .route("/v1/controller/commands", get(controller_commands))
+        .route("/v1/controller/results", post(controller_results))
         .route("/v1/state", get(state))
         .route("/v1/events", get(events))
         .route("/v1/events/stream", get(events_stream))
@@ -176,20 +176,20 @@ fn the_node(a: &Auth, q: &HashMap<String, String>) -> Result<String, ApiErr> {
     let nodes = a.nodes();
     match q.get("node") {
         Some(n) if a.is_node(n) => Ok(n.clone()),
-        Some(n) => Err(err(403, format!("token is not an agent token for node {n}"))),
+        Some(n) => Err(err(403, format!("token is not an controller token for node {n}"))),
         None if nodes.len() == 1 => Ok(nodes[0].to_string()),
         None if nodes.is_empty() => Err(deny("node:<name>")),
         None => Err(err(400, "token covers several nodes: pass ?node=")),
     }
 }
 
-// ---- agent protocol ----
+// ---- controller protocol ----
 
-async fn agent_hello(State(h): State<H>, headers: HeaderMap, body: Bytes) -> R {
+async fn controller_hello(State(h): State<H>, headers: HeaderMap, body: Bytes) -> R {
     let a = authenticate(&h, &headers)?;
     let hello: Hello = parse_json(&body)?;
     if !a.is_node(&hello.node) {
-        return Err(err(403, format!("token is not an agent token for node {}", hello.node)));
+        return Err(err(403, format!("token is not an controller token for node {}", hello.node)));
     }
     if !valid_id(&hello.node) {
         return Err(err(400, "bad node name"));
@@ -202,11 +202,11 @@ async fn agent_hello(State(h): State<H>, headers: HeaderMap, body: Bytes) -> R {
     Ok(status_json(code, serde_json::to_value(resp).unwrap_or(Value::Null)))
 }
 
-async fn agent_push(State(h): State<H>, headers: HeaderMap, body: Bytes) -> R {
+async fn controller_push(State(h): State<H>, headers: HeaderMap, body: Bytes) -> R {
     let a = authenticate(&h, &headers)?;
     let push: Push = parse_json(&body)?;
     if !a.is_node(&push.node) {
-        return Err(err(403, format!("token is not an agent token for node {}", push.node)));
+        return Err(err(403, format!("token is not an controller token for node {}", push.node)));
     }
     let (resp, n) = h.lock().push(push, now_ms())?;
     if n > 0 {
@@ -215,7 +215,7 @@ async fn agent_push(State(h): State<H>, headers: HeaderMap, body: Bytes) -> R {
     ok(serde_json::to_value(resp).unwrap_or(Value::Null))
 }
 
-async fn agent_commands(State(h): State<H>, headers: HeaderMap, Query(q): Q) -> R {
+async fn controller_commands(State(h): State<H>, headers: HeaderMap, Query(q): Q) -> R {
     let a = authenticate(&h, &headers)?;
     let node = the_node(&a, &q)?;
     let after = q_i64(&q, "after")?.unwrap_or(0);
@@ -244,7 +244,7 @@ async fn agent_commands(State(h): State<H>, headers: HeaderMap, Query(q): Q) -> 
     }
 }
 
-async fn agent_results(State(h): State<H>, headers: HeaderMap, body: Bytes) -> R {
+async fn controller_results(State(h): State<H>, headers: HeaderMap, body: Bytes) -> R {
     let a = authenticate(&h, &headers)?;
     let r: CommandResult = parse_json(&body)?;
     if a.nodes().is_empty() {
@@ -750,7 +750,7 @@ async fn sources(State(h): State<H>, headers: HeaderMap) -> R {
 
 async fn specs(State(h): State<H>, headers: HeaderMap, Query(q): Q) -> R {
     let a = authenticate(&h, &headers)?;
-    // Agents may read their own node's declarations (resync after spec_revision mismatch).
+    // Controllers may read their own node's declarations (resync after spec_revision mismatch).
     let node_filter: Option<String> = if a.read() {
         q.get("node").cloned()
     } else if !a.nodes().is_empty() {
@@ -907,7 +907,7 @@ async fn wait_result(h: &H, id: i64, wait: Duration) -> Result<Option<db::Comman
 }
 
 #[allow(clippy::too_many_arguments)]
-/// Enqueue, wait for the agent's answer (up to `wait`), and turn it into an Outcome.
+/// Enqueue, wait for the controller's answer (up to `wait`), and turn it into an Outcome.
 async fn run_command(h: &H, node: &str, body: CommandBody, service: Option<&str>, op: &str, by: &str, audit: bool, wait: Duration) -> Result<Outcome, ApiErr> {
     let kind = serde_json::to_value(&body).ok().and_then(|v| v.get("kind")?.as_str().map(String::from)).unwrap_or_default();
     let cid = {

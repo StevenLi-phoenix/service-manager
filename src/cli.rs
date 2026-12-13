@@ -11,7 +11,7 @@ USAGE:
 COMMANDS (hub; every one takes --json, --hub URL, --timeout S):
     state                       Global summary as JSON (start here)
     status                      Nodes, services and active alerts as tables
-    nodes                       Nodes: connectivity, freshness, agent version
+    nodes                       Nodes: connectivity, freshness, controller version
     services [--node N]         Services: desired, runtime state, health, restarts
     start|stop|restart <id>     Operate a service (token scope operate:<id>)
     logs <id> [--tail N] [--since 30m] [--grep RE]
@@ -23,25 +23,26 @@ COMMANDS (hub; every one takes --json, --hub URL, --timeout S):
     silence add <node=..,service=..,rule=..> <30m> <reason> | silence list | silence rm <id>
     apply -f <file|dir> [--dry-run]
                                 Send declarations (TOML/JSON), validated locally first
-    rm <id>                     Remove a service declaration (the agent unloads it)
+    rm <id>                     Remove a service declaration (the controller unloads it)
     secret set <id> <NAME>      Value from stdin only, never argv
     secret check <id> [--local [--decl FILE]]
     metrics <node> <series> [--since 6h] [--step 5m] | metrics <node> --catalog
     processes <node> [--sort memory|cpu] [--limit N]
-    doctor [--offline]          Local checks: binary, signature, FDA, agent, token, hub, clock
+    doctor [--offline]          Local checks: binary, signature, FDA, controller, token, hub, clock
 
 COMMANDS (local):
     import-ams [--ams-state ~/srv/.ams] [--out DIR] [--node mini] [--copy-secrets]
                                 AMS declarations → service-manager declarations + parity report
     cutover-from-ams [--dry-run] [--only ID,..] [--rollback] [--offline] [--decls DIR]
-                     [--gate-timeout S] [--skip-check codesign|fda|agent|ports] [--label-prefix P]
+                     [--gate-timeout S] [--skip-check codesign|fda|controller|ports] [--label-prefix P]
                      [--ams-labels L,..] [--ams-bin PATH]
                                 Move mini's services from AMS to launchd (journal: <state>/cutover.json)
-    agent [--config FILE] [--state DIR]
-                                Run the node agent (launchd/systemd/procd start this)
-    agent install --hub URL --node NAME < token
-                                Write agent.toml and token (0600); on macOS also load the
-                                LaunchAgent app.lishuyu.service-manager.agent
+    controller [--config FILE] [--state DIR]
+                                Run the node controller (launchd/systemd/procd start this)
+    controller install --hub URL --node NAME < token
+                                Write controller.toml and token (0600); on macOS also load the
+                                LaunchAgent app.lishuyu.service-manager.controller
+                                (boots out and removes the old app.lishuyu.service-manager.agent)
     hub [--listen ADDR:PORT ..] [--data DIR] [--sinks log|dsh,notify,log] [--rules FILE]
                                 Run the hub; `hub token create|list|revoke` manages tokens
     version [--json]            Print version, target and build info
@@ -100,8 +101,8 @@ fn dispatch() -> Result<i32, lexopt::Error> {
             let id = id.ok_or("launch needs a service id")?;
             Ok(crate::launch::main(&id, print))
         }
-        "dev" => crate::agent::dev::main(&mut p),
-        "agent" => crate::agent::main(&mut p),
+        "dev" => crate::controller::dev::main(&mut p),
+        "controller" => crate::controller::main(&mut p),
         "hub" => crate::hub::main(&mut p),
         "import-ams" | "cutover-from-ams" => crate::cutover::main(&cmd, &mut p),
         other => crate::ctl::main(other, &mut p),

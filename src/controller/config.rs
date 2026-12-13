@@ -1,4 +1,4 @@
-//! `<state>/agent.toml` and `<state>/token`.
+//! `<state>/controller.toml` and `<state>/token`.
 //!
 //! ```toml
 //! node = "mini"
@@ -26,8 +26,8 @@ use super::fsutil::expand_home;
 
 pub const DEFAULT_LABEL_PREFIX: &str = "app.lishuyu.service-manager";
 pub const DEFAULT_SPOOL_BYTES: u64 = 64 << 20;
-/// Service ids the agent refuses because they collide with its own names.
-pub const RESERVED_IDS: &[&str] = &["agent"];
+/// Service ids the controller refuses because they collide with its own names.
+pub const RESERVED_IDS: &[&str] = &["controller", "agent"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,7 +68,7 @@ pub struct DockerConfig {
     pub cap_add: Vec<String>,
 }
 
-/// Resolved configuration used by the running agent.
+/// Resolved configuration used by the running controller.
 #[derive(Debug, Clone)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // launchd-only fields
 pub struct Config {
@@ -206,7 +206,8 @@ mod tests {
         assert_eq!(c.spool_max_bytes, 64 << 20);
         assert_eq!(c.label("asr"), "app.lishuyu.service-manager.asr");
         assert_eq!(c.id_of_label("app.lishuyu.service-manager.asr").as_deref(), Some("asr"));
-        assert_eq!(c.id_of_label("app.lishuyu.service-manager.agent"), None);
+        assert_eq!(c.id_of_label("app.lishuyu.service-manager.controller"), None);
+        assert_eq!(c.id_of_label("app.lishuyu.service-manager.agent"), None, "the pre-rename label is never a service");
         assert_eq!(c.id_of_label("app.lishuyu.service-manager.p0test.x"), None);
         assert_eq!(c.id_of_label("com.apple.Finder"), None);
         assert!(c.state_dir_env);

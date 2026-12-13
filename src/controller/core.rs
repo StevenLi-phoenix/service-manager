@@ -1,4 +1,4 @@
-//! Shared agent state on the single-threaded runtime: declarations, observed runtime state,
+//! Shared controller state on the single-threaded runtime: declarations, observed runtime state,
 //! the event channel and the sources. Everything runs on one thread (`LocalSet`), so state
 //! lives in `RefCell`s; a borrow is never held across an `.await`.
 
@@ -33,8 +33,8 @@ pub enum Expect {
     Restart,
 }
 
-/// What the agent last saw of a service's runtime (persisted in `observed.json`, so a
-/// restarted agent can tell what changed while it was down).
+/// What the controller last saw of a service's runtime (persisted in `observed.json`, so a
+/// restarted controller can tell what changed while it was down).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Obs {
     /// running | exited | not-loaded | crash-looping | unknown
@@ -221,7 +221,7 @@ impl Core {
             return;
         }
         if let Err(e) = serde_json::to_vec(&obs).map_err(std::io::Error::other).and_then(|b| write_atomic(&dir.join("observed.json"), &b, 0o600)) {
-            log!(WARN, "agent", "{id}: saving observed.json: {e}");
+            log!(WARN, "controller", "{id}: saving observed.json: {e}");
         }
     }
 
@@ -237,12 +237,12 @@ impl Core {
             let c: CachedSpec = match serde_json::from_slice(&raw) {
                 Ok(c) => c,
                 Err(err) => {
-                    log!(WARN, "agent", "{}: {err}; ignoring", p.display());
+                    log!(WARN, "controller", "{}: {err}; ignoring", p.display());
                     continue;
                 }
             };
             if c.spec.validate().is_err() || c.spec.node != self.cfg.node {
-                log!(WARN, "agent", "{}: not a valid declaration for node {}; ignoring", p.display(), self.cfg.node);
+                log!(WARN, "controller", "{}: not a valid declaration for node {}; ignoring", p.display(), self.cfg.node);
                 continue;
             }
             let obs: Obs = std::fs::read(e.path().join("observed.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();

@@ -109,7 +109,7 @@ fn start_hub() -> (u16, S) {
                             return unauthorized();
                         }
                         let mut v = services_body();
-                        v["nodes"] = json!([{"name": "mini", "connectivity": "online", "freshness": "fresh", "agent_version": "0.0.1"}]);
+                        v["nodes"] = json!([{"name": "mini", "connectivity": "online", "freshness": "fresh", "controller_version": "0.0.1"}]);
                         v["alerts"] = json!([]);
                         Json(v).into_response()
                     }),

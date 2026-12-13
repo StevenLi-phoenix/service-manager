@@ -1,5 +1,5 @@
 //! Test harness for `service-manager hub`: a hub process on an ephemeral port with a temp data
-//! dir, a tiny blocking HTTP/1.1 client, and builders for agent payloads.
+//! dir, a tiny blocking HTTP/1.1 client, and builders for controller payloads.
 #![allow(dead_code)]
 
 use std::collections::HashMap;
@@ -144,7 +144,7 @@ impl Hub {
     }
 
     pub fn hello(&self, token: &str, node: &str) -> Resp {
-        self.req("POST", "/v1/agent/hello", Some(token), Some(&hello(node, 1)))
+        self.req("POST", "/v1/controller/hello", Some(token), Some(&hello(node, 1)))
     }
 
     pub fn head_seq(&self, admin: &str) -> i64 {
@@ -198,7 +198,7 @@ pub fn rfc3339(ms: i64) -> String {
 
 pub fn hello(node: &str, protocol: u32) -> Value {
     json!({
-        "protocol": protocol, "node": node, "agent_version": "0.0.1-test",
+        "protocol": protocol, "node": node, "controller_version": "0.0.1-test",
         "platform": {"os": "linux", "os_version": "6.1", "arch": "aarch64"},
         "capabilities": [{"metric": "node.gpu", "available": false, "reason": "no GPU"}],
         "boot_time": 1000, "clock_ms": now_ms(),

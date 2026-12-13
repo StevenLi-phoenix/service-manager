@@ -1,7 +1,7 @@
 //! Disk spool of pushed batches (architecture §2.1, §4).
 //!
 //! Every batch is appended to the spool before it is sent and removed once the hub acks it,
-//! so a batch survives hub outages and agent restarts. Layout under `<state>/spool/`:
+//! so a batch survives hub outages and controller restarts. Layout under `<state>/spool/`:
 //! - `seg-<first batch, 20 digits>.jsonl`: append-only segments, one `Push` JSON per line
 //!   (frames without `columns`); a segment rolls over at `seg_max` bytes.
 //! - `schemas.json`: frame schemas by hash (columns are attached at send time when needed).

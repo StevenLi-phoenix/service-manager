@@ -1,4 +1,4 @@
-//! The agent process: one current-thread tokio runtime with a `LocalSet`; tasks for the
+//! The controller process: one current-thread tokio runtime with a `LocalSet`; tasks for the
 //! pusher, the collector, the command poller, runtime observers and sources.
 
 use std::rc::Rc;
@@ -18,7 +18,7 @@ pub fn run(cfg: Config, token: String) -> i32 {
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
-            log!(ERROR, "agent", "tokio runtime: {e}");
+            log!(ERROR, "controller", "tokio runtime: {e}");
             return 71;
         }
     };
@@ -33,25 +33,25 @@ fn cap(metric: &str, ok: bool, reason: Option<String>) -> Capability {
 async fn run_async(cfg: Config, token: String) -> i32 {
     for d in [cfg.state_dir.clone(), cfg.state_dir.join("services"), cfg.state_dir.join("secrets")] {
         if let Err(e) = mkdir_private(&d) {
-            log!(ERROR, "agent", "{}: {e}", d.display());
+            log!(ERROR, "controller", "{}: {e}", d.display());
             return 73;
         }
     }
     let hub = match HubClient::new(&cfg.hub, token) {
         Ok(h) => h,
         Err(e) => {
-            log!(ERROR, "agent", "{e}");
+            log!(ERROR, "controller", "{e}");
             return 78;
         }
     };
     let spool = match Spool::open(&cfg.spool_dir(), cfg.spool_max_bytes) {
         Ok(s) => s,
         Err(e) => {
-            log!(ERROR, "agent", "spool {}: {e}", cfg.spool_dir().display());
+            log!(ERROR, "controller", "spool {}: {e}", cfg.spool_dir().display());
             return 73;
         }
     };
-    log!(INFO, "agent", "starting: node {}, hub {}, state {}, interval {} s, pid {}", cfg.node, cfg.hub, cfg.state_dir.display(), cfg.collect_interval_s, std::process::id());
+    log!(INFO, "controller", "starting: node {}, hub {}, state {}, interval {} s, pid {}", cfg.node, cfg.hub, cfg.state_dir.display(), cfg.collect_interval_s, std::process::id());
     let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel();
     let (fr_tx, fr_rx) = tokio::sync::mpsc::unbounded_channel();
     let sources = Sources::new(&cfg.node, ev_tx.clone());
@@ -61,7 +61,7 @@ async fn run_async(cfg: Config, token: String) -> i32 {
     let watcher = match crate::runtime::launchd::ExitWatcher::start(ex_tx) {
         Ok(w) => w,
         Err(e) => {
-            log!(ERROR, "agent", "kqueue: {e}");
+            log!(ERROR, "controller", "kqueue: {e}");
             return 71;
         }
     };
@@ -73,9 +73,9 @@ async fn run_async(cfg: Config, token: String) -> i32 {
         watcher,
     ));
 
-    // Cached declarations: the agent manages services with the hub down.
+    // Cached declarations: the controller manages services with the hub down.
     let ids = core.load_cache();
-    log!(INFO, "agent", "cached declarations: {}", if ids.is_empty() { "none".to_string() } else { ids.join(", ") });
+    log!(INFO, "controller", "cached declarations: {}", if ids.is_empty() { "none".to_string() } else { ids.join(", ") });
     for id in &ids {
         if let Some(spec) = core.spec_of(id) {
             core.sources.borrow_mut().apply_service(&spec, core.log_input(&spec));
@@ -129,7 +129,7 @@ async fn run_async(cfg: Config, token: String) -> i32 {
     }
 
     wait_for_signal().await;
-    log!(INFO, "agent", "stopping: flushing the push queue (services keep running)");
+    log!(INFO, "controller", "stopping: flushing the push queue (services keep running)");
     shutdown.notify_one();
     let _ = tokio::time::timeout(Duration::from_secs(5), push_task).await;
     0
@@ -142,7 +142,7 @@ async fn wait_for_signal() {
         return;
     };
     tokio::select! {
-        _ = term.recv() => log!(INFO, "agent", "SIGTERM"),
-        _ = int.recv() => log!(INFO, "agent", "SIGINT"),
+        _ = term.recv() => log!(INFO, "controller", "SIGTERM"),
+        _ = int.recv() => log!(INFO, "controller", "SIGINT"),
     }
 }

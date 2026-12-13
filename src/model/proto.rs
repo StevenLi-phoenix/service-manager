@@ -1,10 +1,10 @@
-//! Agent ↔ hub protocol (HTTP/1.1 + JSON over the tailnet; agent always connects out).
+//! Controller ↔ hub protocol (HTTP/1.1 + JSON over the tailnet; controller always connects out).
 //! Endpoints (architecture §4):
-//!   POST /v1/agent/hello                      Hello → HelloResp
-//!   POST /v1/agent/push                       Push → PushResp   (hub persists, then acks the batch)
-//!   GET  /v1/agent/commands?after=<id>&wait=25 → Vec<Command>   (long poll)
-//!   POST /v1/agent/results                    CommandResult → {}
-//! Auth: `Authorization: Bearer <token>`; agent tokens carry scope `node:<name>`.
+//!   POST /v1/controller/hello                      Hello → HelloResp
+//!   POST /v1/controller/push                       Push → PushResp   (hub persists, then acks the batch)
+//!   GET  /v1/controller/commands?after=<id>&wait=25 → Vec<Command>   (long poll)
+//!   POST /v1/controller/results                    CommandResult → {}
+//! Auth: `Authorization: Bearer <token>`; controller tokens carry scope `node:<name>`.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +25,7 @@ pub struct Platform {
 pub struct Hello {
     pub protocol: u32,
     pub node: String,
-    pub agent_version: String,
+    pub controller_version: String,
     pub platform: Platform,
     pub capabilities: Vec<Capability>,
     pub boot_time: u64,
@@ -38,7 +38,7 @@ pub struct HelloResp {
     #[serde(default)]
     pub reason: Option<String>,
     pub hub_time_ms: i64,
-    /// Latest revision of declarations for this node; agent compares with its cache.
+    /// Latest revision of declarations for this node; controller compares with its cache.
     pub spec_revision: i64,
 }
 
@@ -54,7 +54,7 @@ pub struct WireFrame {
     pub values: Vec<Option<f32>>,
 }
 
-/// Current state of one managed or observed service, as the agent sees it.
+/// Current state of one managed or observed service, as the controller sees it.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ServiceStatus {
     pub id: String,
@@ -90,7 +90,7 @@ pub struct Snapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Push {
     pub node: String,
-    /// Monotonic per agent (survives restarts via the spool).
+    /// Monotonic per controller (survives restarts via the spool).
     pub batch: u64,
     pub frames: Vec<WireFrame>,
     pub events: Vec<Event>,

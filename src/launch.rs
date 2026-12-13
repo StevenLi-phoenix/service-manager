@@ -36,7 +36,7 @@ const EX_OSERR: i32 = 71;
 /// Default PATH when the declaration has none (same base as AMS).
 const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
-/// `services/<id>/launch.json`, written by the agent (version 1).
+/// `services/<id>/launch.json`, written by the controller (version 1).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchSpec {

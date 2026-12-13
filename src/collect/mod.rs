@@ -4,7 +4,7 @@
 //! Rules (docs/architecture.md §6.1):
 //! - A value that could not be read this tick is NaN, never 0.
 //! - A metric the platform does not have produces no series; `capabilities()` says why.
-//! - Cumulative counters never leave the agent: `Rates` turns them into per-second rates
+//! - Cumulative counters never leave the controller: `Rates` turns them into per-second rates
 //!   and marks the interval after a reset (value went down, or the epoch changed) as NaN.
 //! - At most `MAX_SERIES` series per node; extra series are dropped and counted.
 
@@ -195,7 +195,7 @@ impl Lap {
     }
 }
 
-/// The agent's own cost, reported with every frame. `collect_seconds` is the previous
+/// The controller's own cost, reported with every frame. `collect_seconds` is the previous
 /// tick's duration (the current one is still running).
 #[derive(Default)]
 pub struct SelfStats {
@@ -212,9 +212,9 @@ impl SelfStats {
             _ => f64::NAN,
         };
         self.last_cpu = Some((ts, cpu_us));
-        b.gauge("agent.rss_bytes", &[], "bytes", crate::util::self_mem_bytes() as f64);
-        b.gauge("agent.cpu_rate", &[], "ratio", cpu_rate);
-        b.gauge("agent.collect_seconds", &[], "s", self.last_collect_s.unwrap_or(f64::NAN));
+        b.gauge("controller.rss_bytes", &[], "bytes", crate::util::self_mem_bytes() as f64);
+        b.gauge("controller.cpu_rate", &[], "ratio", cpu_rate);
+        b.gauge("controller.collect_seconds", &[], "s", self.last_collect_s.unwrap_or(f64::NAN));
     }
 
     pub fn tick_done(&mut self, started: std::time::Instant) {

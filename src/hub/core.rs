@@ -49,7 +49,7 @@ impl Default for Retention {
 }
 pub const IDEM_KEEP_MS: i64 = 86_400_000;
 pub const COMMAND_TTL_MS: i64 = 5 * 60_000;
-/// Declarations are revision-tagged and idempotent on the agent, so they may wait longer.
+/// Declarations are revision-tagged and idempotent on the controller, so they may wait longer.
 pub const APPLY_TTL_MS: i64 = 86_400_000;
 const PRUNE_BATCH: usize = 5_000;
 const MAX_EVENT_BYTES: usize = 64 * 1024;
@@ -70,7 +70,7 @@ pub struct Hub {
     inner: Mutex<Inner>,
     /// New events stored (long-poll and SSE waiters).
     pub events_tick: Notify,
-    /// New commands queued (agent long-polls).
+    /// New commands queued (controller long-polls).
     pub commands_tick: Notify,
     /// Command results stored (operate requests waiting for them).
     pub results_tick: Notify,
@@ -140,7 +140,7 @@ impl NodeRt {
             "last_seen_ms": self.last_seen_ms,
             "last_frame_ms": self.last_frame_ms,
             "first_seen_ms": self.first_seen_ms,
-            "agent_version": h.get("agent_version"),
+            "controller_version": h.get("controller_version"),
             "protocol": h.get("protocol"),
             "platform": h.get("platform"),
             "boot_time": h.get("boot_time"),
@@ -303,7 +303,7 @@ impl Inner {
         Ok(stored)
     }
 
-    // ---- agent protocol ----
+    // ---- controller protocol ----
 
     fn node_online(&mut self, name: &str, now: i64, out: &mut Vec<Event>) {
         let rt = self.nodes.entry(name.to_string()).or_insert_with(|| NodeRt::new(now));
@@ -359,7 +359,7 @@ impl Inner {
             log!(WARN, "hub", "hello from {} rejected: {reason}", h.node);
             out.push(hub_event("node.protocol_mismatch", "nodes", Severity::Warning).node(&h.node).data(json!({
                 "protocol": h.protocol, "expected": PROTOCOL_VERSION,
-                "agent_version": sanitize_untrusted(&h.agent_version, 64),
+                "controller_version": sanitize_untrusted(&h.controller_version, 64),
             })));
             let n = self.store_events(out)?;
             return Ok((HelloResp { accepted: false, reason: Some(reason), hub_time_ms: now, spec_revision: 0 }, n));
@@ -387,7 +387,7 @@ impl Inner {
         rt.last_schema = None;
         self.persist_node(&h.node);
         let spec_revision = db::spec_node_revision(&self.db, &h.node)?;
-        log!(INFO, "hub", "hello from {} (agent {}, {} {}, spec rev {spec_revision})", h.node, h.agent_version, h.platform.os, h.platform.arch);
+        log!(INFO, "hub", "hello from {} (controller {}, {} {}, spec rev {spec_revision})", h.node, h.controller_version, h.platform.os, h.platform.arch);
         let n = self.store_events(out)?;
         Ok((HelloResp { accepted: true, reason: None, hub_time_ms: now, spec_revision }, n))
     }
@@ -455,7 +455,7 @@ impl Inner {
         Ok(self.pending_keys.contains(&(node_id, ts)) || self.frames.has_raw(node_id, ts)?)
     }
 
-    /// One agent batch. Events are committed before this returns; frames go to the
+    /// One controller batch. Events are committed before this returns; frames go to the
     /// group-commit buffer. Returns the response and how many events were stored.
     pub fn push(&mut self, p: Push, now: i64) -> rusqlite::Result<(PushResp, usize)> {
         let node = p.node.clone();
@@ -525,7 +525,7 @@ impl Inner {
         rt.dirty = true;
         let n = self.store_events(out)?;
         let need_schema: Vec<u64> = need.into_iter().collect();
-        // Not acked while frames are missing their schema: the agent resends the batch with
+        // Not acked while frames are missing their schema: the controller resends the batch with
         // columns; frames and events already stored are deduplicated.
         let acked_batch = if need_schema.is_empty() { p.batch } else { p.batch.saturating_sub(1) };
         log!(
@@ -690,7 +690,7 @@ impl Inner {
         Ok(id)
     }
 
-    /// Unanswered commands for an agent long-poll; marks them delivered.
+    /// Unanswered commands for an controller long-poll; marks them delivered.
     pub fn commands_for(&mut self, node: &str, after: i64, now: i64) -> rusqlite::Result<Vec<Command>> {
         let rows = db::commands_pending(&self.db, node, after, now)?;
         let mut out = Vec::new();
@@ -756,7 +756,7 @@ impl Inner {
         Ok(stored)
     }
 
-    /// An agent's result. Err = (http status, message).
+    /// An controller's result. Err = (http status, message).
     pub fn result(&mut self, nodes: &[String], r: CommandResult, now: i64) -> Result<bool, (u16, String)> {
         let row = db::command_get(&self.db, r.id).map_err(|e| (500, e.to_string()))?.ok_or((404, format!("no command {}", r.id)))?;
         if !nodes.contains(&row.node) {
@@ -954,7 +954,7 @@ mod tests {
         Hello {
             protocol: PROTOCOL_VERSION,
             node: node.into(),
-            agent_version: "t".into(),
+            controller_version: "t".into(),
             platform: crate::model::proto::Platform { os: "linux".into(), os_version: "6".into(), arch: "x".into() },
             capabilities: vec![],
             boot_time: 1,

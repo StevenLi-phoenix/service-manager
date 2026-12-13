@@ -1,6 +1,6 @@
 //! Filesystem layout.
 //!
-//! State directory (0700, owned by the agent's user):
+//! State directory (0700, owned by the controller's user):
 //! - macOS and non-root Linux: `~/.local/state/service-manager/` (`$XDG_STATE_HOME` honoured on Linux)
 //! - root on Linux / OpenWrt: `/var/lib/service-manager/`
 //! - `SERVICE_MANAGER_STATE_DIR` overrides both (tests, rehearsals).

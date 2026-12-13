@@ -130,8 +130,8 @@ async fn wait_started(core: &Rc<Core>, id: &str, not: Option<i32>, timeout: Dura
     }
 }
 
-/// First observation after the agent starts: adopt running pids silently, and report what
-/// changed while the agent was down (compared with `observed.json`).
+/// First observation after the controller starts: adopt running pids silently, and report what
+/// changed while the controller was down (compared with `observed.json`).
 pub async fn startup(core: &Rc<Core>) {
     for id in launchd_ids(core) {
         let Some(prev) = core.obs_of(&id) else { continue };
@@ -149,10 +149,10 @@ pub async fn startup(core: &Rc<Core>) {
         if let (Some(old), false) = (prev.pid, same) {
             if !never_seen {
                 let exit = match &info {
-                    Some(i) => exit_from_print(i, "exited while the agent was down"),
+                    Some(i) => exit_from_print(i, "exited while the controller was down"),
                     None => Exit { reason: "not-loaded".into(), ..Default::default() },
                 };
-                log!(INFO, "launchd", "{id}: pid {old} gone while the agent was down");
+                log!(INFO, "launchd", "{id}: pid {old} gone while the controller was down");
                 core.record_exit(&id, exit, C, None);
             }
         }

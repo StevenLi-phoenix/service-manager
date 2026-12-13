@@ -10,7 +10,7 @@ use crate::model::spec::{Restart, ServiceSpec};
 pub const REVISION_LABEL: &str = "service-manager.revision";
 pub const HASH_LABEL: &str = "service-manager.spec-hash";
 
-/// What the node allows declarations to use (agent.toml `[docker]`).
+/// What the node allows declarations to use (controller.toml `[docker]`).
 #[derive(Debug, Clone, Default)]
 pub struct Policy {
     pub volume_roots: Vec<String>,

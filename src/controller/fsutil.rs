@@ -1,4 +1,4 @@
-//! Private files and directories: everything the agent writes under its state directory is
+//! Private files and directories: everything the controller writes under its state directory is
 //! owned by us, directories 0700, files 0600, replaced atomically (write temp + rename).
 
 use std::io::Write;

@@ -16,15 +16,15 @@ fn event_ids(r: &Resp) -> Vec<String> {
 fn hello_push_longpoll_dedup_and_query() {
     let hub = Hub::start("push");
     let admin = hub.token(&["admin"]);
-    let agent = hub.token(&["node:n1"]);
+    let controller = hub.token(&["node:n1"]);
 
     // Protocol mismatch is rejected with a reason.
-    let r = hub.req("POST", "/v1/agent/hello", Some(&agent), Some(&hello("n1", 99)));
+    let r = hub.req("POST", "/v1/controller/hello", Some(&controller), Some(&hello("n1", 99)));
     assert_eq!(r.status, 409, "{}", r.raw);
     assert_eq!(r.body["accepted"], false);
     assert!(r.body["reason"].as_str().unwrap().contains("protocol"));
 
-    let r = hub.hello(&agent, "n1");
+    let r = hub.hello(&controller, "n1");
     assert_eq!(r.status, 200, "{}", r.raw);
     assert_eq!(r.body["accepted"], true);
     assert_eq!(r.body["spec_revision"], 0);
@@ -41,7 +41,7 @@ fn hello_push_longpoll_dedup_and_query() {
         std::thread::sleep(Duration::from_millis(300));
         let now = now_ms();
         let p = push("n1", 1, vec![frame(now - 10_000, 7, true, Some(0.25)), frame(now, 7, false, Some(0.5))], vec![event("E1", "service.crashed", None, now)], false);
-        let r = port_hub.req("POST", "/v1/agent/push", Some(&agent), Some(&p));
+        let r = port_hub.req("POST", "/v1/controller/push", Some(&controller), Some(&p));
         assert_eq!(r.status, 200, "{}", r.raw);
         assert_eq!(r.body["acked_batch"], 1);
         assert_eq!(r.body["need_schema"], json!([]));
@@ -59,19 +59,19 @@ fn hello_push_longpoll_dedup_and_query() {
     let frames_ts: Vec<i64> = (0..2).map(|i| now_ms() - 20_000 + i).collect();
     let replay = push("n1", 2, vec![frame(frames_ts[0], 7, false, Some(0.75))], vec![event("E1", "service.crashed", None, now_ms())], true);
     for _ in 0..2 {
-        let r = hub.req("POST", "/v1/agent/push", Some(&agent), Some(&replay));
+        let r = hub.req("POST", "/v1/controller/push", Some(&controller), Some(&replay));
         assert_eq!(r.body["acked_batch"], 2);
     }
     let r = hub.req("GET", &format!("/v1/events?after={head}"), Some(&admin), None);
     assert_eq!(event_ids(&r), vec!["E1"]);
 
     // Unknown schema without columns: hub asks for it and does not ack the batch.
-    let r = hub.req("POST", "/v1/agent/push", Some(&agent), Some(&push("n1", 3, vec![frame(now_ms(), 99, false, Some(0.1))], vec![], false)));
+    let r = hub.req("POST", "/v1/controller/push", Some(&controller), Some(&push("n1", 3, vec![frame(now_ms(), 99, false, Some(0.1))], vec![], false)));
     assert_eq!(r.body["need_schema"], json!([99]));
     assert_eq!(r.body["acked_batch"], 2);
 
     // An event claiming another node is dropped.
-    let r = hub.req("POST", "/v1/agent/push", Some(&agent), Some(&push("n1", 4, vec![], vec![event("E2", "service.crashed", Some("n2"), now_ms())], false)));
+    let r = hub.req("POST", "/v1/controller/push", Some(&controller), Some(&push("n1", 4, vec![], vec![event("E2", "service.crashed", Some("n2"), now_ms())], false)));
     assert_eq!(r.body["acked_batch"], 4);
     let r = hub.req("GET", "/v1/events?after=0&type=service.*", Some(&admin), None);
     assert_eq!(event_ids(&r), vec!["E1"]);
@@ -104,7 +104,7 @@ fn hello_push_longpoll_dedup_and_query() {
     hub.restart();
     let r = hub.req("GET", "/v1/metrics/query?node=n1&series=node.cpu.utilization&from=-1h", Some(&admin), None);
     assert_eq!(r.body["points"].as_array().unwrap().len(), 3, "{}", r.raw);
-    let r = hub.req("POST", "/v1/agent/push", Some(&agent), Some(&replay));
+    let r = hub.req("POST", "/v1/controller/push", Some(&controller), Some(&replay));
     assert_eq!(r.body["acked_batch"], 2, "{}", r.raw);
     let r = hub.req("GET", "/v1/metrics/query?node=n1&series=node.cpu.utilization&from=-1h", Some(&admin), None);
     assert_eq!(r.body["points"].as_array().unwrap().len(), 3);
@@ -166,8 +166,8 @@ fn sse_resumes_from_last_event_id() {
 fn command_roundtrip_idempotency_and_apply() {
     let hub = Hub::start("cmd");
     let admin = hub.token(&["admin"]);
-    let agent = hub.token(&["node:n1"]);
-    assert_eq!(hub.hello(&agent, "n1").status, 200);
+    let controller = hub.token(&["node:n1"]);
+    assert_eq!(hub.hello(&controller, "n1").status, 200);
 
     // apply: dry run shows the diff and stores nothing.
     let spec = service_spec("svc", "n1", "/bin/sleep");
@@ -187,30 +187,30 @@ fn command_roundtrip_idempotency_and_apply() {
     assert_eq!(r.body["current_revision"], 1);
     let r = hub.req("POST", "/v1/apply", Some(&admin), Some(&spec));
     assert_eq!(r.body["changed"], false, "re-applying the same declaration is a no-op");
-    assert_eq!(hub.hello(&agent, "n1").body["spec_revision"], 1);
-    let r = hub.req("GET", "/v1/specs", Some(&agent), None);
-    assert_eq!(r.body["specs"][0]["id"], "svc", "agents read their own node's specs: {}", r.raw);
+    assert_eq!(hub.hello(&controller, "n1").body["spec_revision"], 1);
+    let r = hub.req("GET", "/v1/specs", Some(&controller), None);
+    assert_eq!(r.body["specs"][0]["id"], "svc", "controllers read their own node's specs: {}", r.raw);
 
-    let r = hub.req("GET", "/v1/agent/commands?after=0&wait=5", Some(&agent), None);
+    let r = hub.req("GET", "/v1/controller/commands?after=0&wait=5", Some(&controller), None);
     let cmds = r.body.as_array().unwrap().clone();
     assert_eq!(cmds.len(), 1, "{}", r.raw);
     assert_eq!(cmds[0]["body"]["kind"], "apply_service");
     assert_eq!(cmds[0]["body"]["revision"], 1);
     let apply_id = cmds[0]["id"].as_i64().unwrap();
 
-    // restart → agent long-poll wakes → result → the API call returns it.
+    // restart → controller long-poll wakes → result → the API call returns it.
     let restart = |key: &str, body: Option<&Value>| hub.req_h("POST", "/v1/services/svc/restart?wait=10", Some(&admin), body, &[("Idempotency-Key", key)]);
     let (api, cmd_id) = std::thread::scope(|s| {
         let api = s.spawn(|| restart("k1", None));
         let t0 = Instant::now();
-        let r = hub.req("GET", &format!("/v1/agent/commands?after={apply_id}&wait=10"), Some(&agent), None);
+        let r = hub.req("GET", &format!("/v1/controller/commands?after={apply_id}&wait=10"), Some(&controller), None);
         assert!(t0.elapsed() < Duration::from_secs(5));
         let c = &r.body[0];
         assert_eq!(c["body"], json!({"kind": "restart", "id": "svc"}), "{}", r.raw);
         assert_eq!(c["operation"], "k1");
         let id = c["id"].as_i64().unwrap();
         let res = json!({"id": id, "status": "ok", "message": "restarted", "output": {"pid": 77}});
-        assert_eq!(hub.req("POST", "/v1/agent/results", Some(&agent), Some(&res)).status, 200);
+        assert_eq!(hub.req("POST", "/v1/controller/results", Some(&controller), Some(&res)).status, 200);
         (api.join().unwrap(), id)
     });
     assert_eq!(api.status, 200, "{}", api.raw);
@@ -221,7 +221,7 @@ fn command_roundtrip_idempotency_and_apply() {
     let again = restart("k1", None);
     assert_eq!(again.body, api.body);
     assert_eq!(again.headers.get("idempotent-replayed").map(String::as_str), Some("true"));
-    let r = hub.req("GET", &format!("/v1/agent/commands?after={cmd_id}&wait=0"), Some(&agent), None);
+    let r = hub.req("GET", &format!("/v1/controller/commands?after={cmd_id}&wait=0"), Some(&controller), None);
     assert_eq!(r.body, json!([]));
     assert_eq!(restart("k1", Some(&json!({"x": 1}))).status, 422);
 
@@ -240,7 +240,7 @@ fn command_roundtrip_idempotency_and_apply() {
     assert_eq!(r.status, 202, "{}", r.raw);
     let stop_id = r.body["command_id"].as_i64().unwrap();
     let res = json!({"id": stop_id, "status": "rejected", "message": "drain check failed"});
-    assert_eq!(hub.req("POST", "/v1/agent/results", Some(&agent), Some(&res)).status, 200);
+    assert_eq!(hub.req("POST", "/v1/controller/results", Some(&controller), Some(&res)).status, 200);
     let r = hub.req_h("POST", "/v1/services/svc/stop?wait=0", Some(&admin), None, &[("Idempotency-Key", "k2")]);
     assert_eq!(r.status, 409, "{}", r.raw);
     assert_eq!(r.body["status"], "rejected");
@@ -248,7 +248,7 @@ fn command_roundtrip_idempotency_and_apply() {
     // Secrets are forwarded but never stored.
     let r = hub.raw_req("POST", "/v1/secrets/svc/API_KEY?wait=0", Some(&admin), b"s3cr3t-value", "application/octet-stream", &[]).unwrap();
     assert_eq!(r.status, 202, "{}", r.raw);
-    let r = hub.req("GET", &format!("/v1/agent/commands?after={stop_id}&wait=0"), Some(&agent), None);
+    let r = hub.req("GET", &format!("/v1/controller/commands?after={stop_id}&wait=0"), Some(&controller), None);
     assert_eq!(r.body[0]["body"]["kind"], "secret_set");
     assert_eq!(r.body[0]["body"]["value_b64"], "czNjcjN0LXZhbHVl");
     let db = std::fs::read(hub.dir.join("data/hub.db")).unwrap_or_default();
@@ -272,26 +272,26 @@ fn scopes_are_enforced() {
     let hub = Hub::start("scopes");
     let admin = hub.token(&["admin"]);
     let reader = hub.token(&["read"]);
-    let agent = hub.token(&["node:n1"]);
+    let controller = hub.token(&["node:n1"]);
     let other = hub.token(&["node:n2"]);
     let ing = hub.token(&["ingest:foo"]);
     let op = hub.token(&["operate:other-svc"]);
-    assert_eq!(hub.hello(&agent, "n1").status, 200);
+    assert_eq!(hub.hello(&controller, "n1").status, 200);
     assert_eq!(hub.req("POST", "/v1/apply", Some(&admin), Some(&service_spec("svc", "n1", "/bin/sleep"))).status, 200);
 
     assert_eq!(hub.req("GET", "/v1/state", None, None).status, 401);
     assert_eq!(hub.req("GET", "/v1/state", Some("smt_nope"), None).status, 401);
-    assert_eq!(hub.req("GET", "/v1/state", Some(&agent), None).status, 403);
+    assert_eq!(hub.req("GET", "/v1/state", Some(&controller), None).status, 403);
     assert_eq!(hub.req("GET", "/v1/state", Some(&reader), None).status, 200);
     assert_eq!(hub.req("POST", "/v1/services/svc/restart?wait=0", Some(&reader), None).status, 403);
     assert_eq!(hub.req("POST", "/v1/services/svc/restart?wait=0", Some(&op), None).status, 403);
     assert_eq!(hub.req("POST", "/v1/apply", Some(&reader), Some(&service_spec("svc", "n1", "/bin/cat"))).status, 403);
     assert_eq!(hub.hello(&other, "n1").status, 403);
-    assert_eq!(hub.req("POST", "/v1/agent/push", Some(&other), Some(&push("n1", 1, vec![], vec![], false))).status, 403);
-    assert_eq!(hub.req("GET", "/v1/agent/commands?node=n1&wait=0", Some(&other), None).status, 403);
-    let cmd = hub.req("GET", "/v1/agent/commands?wait=0", Some(&agent), None).body[0]["id"].as_i64().unwrap();
+    assert_eq!(hub.req("POST", "/v1/controller/push", Some(&other), Some(&push("n1", 1, vec![], vec![], false))).status, 403);
+    assert_eq!(hub.req("GET", "/v1/controller/commands?node=n1&wait=0", Some(&other), None).status, 403);
+    let cmd = hub.req("GET", "/v1/controller/commands?wait=0", Some(&controller), None).body[0]["id"].as_i64().unwrap();
     let res = json!({"id": cmd, "status": "ok"});
-    assert_eq!(hub.req("POST", "/v1/agent/results", Some(&other), Some(&res)).status, 403);
+    assert_eq!(hub.req("POST", "/v1/controller/results", Some(&other), Some(&res)).status, 403);
     assert_eq!(hub.req("POST", "/v1/ingest/events", Some(&ing), Some(&json!({"type": "external.bar.x"}))).status, 403);
     assert_eq!(hub.req("POST", "/v1/ingest/events", Some(&ing), Some(&json!({"type": "service.crashed"}))).status, 400);
     assert_eq!(hub.req("POST", "/v1/ingest/events", Some(&ing), Some(&json!({"type": "external.foo.x"}))).status, 202);

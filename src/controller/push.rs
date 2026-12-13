@@ -1,6 +1,6 @@
 //! Collection and the push loop (architecture §4).
 //!
-//! - The collector produces one frame per interval (node + per-service + agent series).
+//! - The collector produces one frame per interval (node + per-service + controller series).
 //! - The pusher seals a batch per frame (frames + pending events + snapshot), appends it to the
 //!   spool, then sends unacked batches oldest first. Events with severity ≥ warning seal and
 //!   send a batch immediately. Failures back off exponentially (1 s → 60 s).
@@ -120,7 +120,7 @@ pub async fn collect_loop(core: Rc<Core>, tx: UnboundedSender<WireFrame>, extra_
                 b.gauge(&g.name, &labels, "1", g.value);
             }
         }
-        b.gauge("agent.spool_bytes", &[], "bytes", core.spool_bytes.get() as f64);
+        b.gauge("controller.spool_bytes", &[], "bytes", core.spool_bytes.get() as f64);
         let f = b.finish();
         if f.dropped > 0 {
             log!(WARN, "collect", "{} series over the {} cap dropped", f.dropped, crate::collect::MAX_SERIES);
@@ -165,7 +165,7 @@ fn hello_body(core: &Core) -> Hello {
     Hello {
         protocol: PROTOCOL_VERSION,
         node: core.cfg.node.clone(),
-        agent_version: env!("CARGO_PKG_VERSION").into(),
+        controller_version: env!("CARGO_PKG_VERSION").into(),
         platform: platform(),
         capabilities: core.caps.borrow().clone(),
         boot_time: core.boot_time.get(),
@@ -344,7 +344,7 @@ impl Pusher {
 
     async fn hello(&mut self) -> bool {
         let h = hello_body(&self.core);
-        match self.hub.post::<_, HelloResp>("/v1/agent/hello", &h, Duration::from_secs(15)).await {
+        match self.hub.post::<_, HelloResp>("/v1/controller/hello", &h, Duration::from_secs(15)).await {
             Ok(r) if r.accepted => {
                 self.hello_ok = true;
                 self.sent_schemas.clear();
@@ -375,7 +375,7 @@ impl Pusher {
     }
 
     fn fatal(&mut self, reason: String) {
-        log!(ERROR, "push", "hub refused this agent (protocol {PROTOCOL_VERSION}): {reason}; upgrade needed, retrying in 10 min");
+        log!(ERROR, "push", "hub refused this controller (protocol {PROTOCOL_VERSION}): {reason}; upgrade needed, retrying in 10 min");
         self.retry_at = Some(Instant::now() + Duration::from_secs(600));
     }
 
@@ -421,7 +421,7 @@ impl Pusher {
                 }
             }
             let batch = p.batch;
-            match self.hub.post::<_, PushResp>("/v1/agent/push", &p, Duration::from_secs(20)).await {
+            match self.hub.post::<_, PushResp>("/v1/controller/push", &p, Duration::from_secs(20)).await {
                 Ok(r) => {
                     self.backoff.reset();
                     for f in &p.frames {

@@ -1,4 +1,4 @@
-//! HTTP/1.1 + JSON client for the agent → hub protocol (`model::proto`). Plain HTTP over the
+//! HTTP/1.1 + JSON client for the controller → hub protocol (`model::proto`). Plain HTTP over the
 //! tailnet (WireGuard already encrypts); one connection per request, bearer token auth.
 
 use std::time::{Duration, Instant};
@@ -92,7 +92,7 @@ impl HubClient {
                 .uri(&uri)
                 .header("Host", addr.as_str())
                 .header("Authorization", format!("Bearer {}", self.token))
-                .header("User-Agent", concat!("service-manager-agent/", env!("CARGO_PKG_VERSION")));
+                .header("User-Agent", concat!("service-manager-controller/", env!("CARGO_PKG_VERSION")));
             if body.is_some() {
                 req = req.header("Content-Type", "application/json");
             }

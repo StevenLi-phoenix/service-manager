@@ -21,7 +21,7 @@ pub struct Gauge {
     pub name: String,
     pub labels: Vec<(String, String)>,
     pub value: f64,
-    /// Cumulative count since the source started: agent-core pushes it with
+    /// Cumulative count since the source started: controller-core pushes it with
     /// `FrameBuilder::counter`, so the frame carries a per-second rate under the same name.
     pub cumulative: bool,
 }
@@ -177,7 +177,7 @@ pub async fn run_periodic<T: Tick>(ctx: Ctx, mut t: T, interval: Duration, timeo
     }
 }
 
-/// Spawns on the agent's runtime; None (logged) outside one.
+/// Spawns on the controller's runtime; None (logged) outside one.
 pub fn spawn<F>(rt: &Option<tokio::runtime::Handle>, what: &str, fut: F) -> Option<tokio::task::AbortHandle>
 where
     F: Future<Output = ()> + Send + 'static,

@@ -1,8 +1,8 @@
-//! service-manager: one binary, several modes (agent, hub, launch, CLI).
+//! service-manager: one binary, several modes (controller, hub, launch, CLI).
 
 mod util;
 
-mod agent;
+mod controller;
 mod cli;
 mod collect;
 mod ctl;

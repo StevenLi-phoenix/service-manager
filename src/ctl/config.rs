@@ -174,7 +174,7 @@ pub fn check(r: &Response, path: &str) -> Result<(), CtlError> {
         410 => "the cursor is older than the hub's retention; restart from the latest seq".into(),
         422 | 400 => "the request was rejected as invalid; fix the input named in the message".into(),
         423 => "a maintenance silence blocks non-admin operations; wait for it to end or use an admin token".into(),
-        502..=504 => "the hub could not reach the node's agent; check `service-manager nodes` for its connectivity".into(),
+        502..=504 => "the hub could not reach the node's controller; check `service-manager nodes` for its connectivity".into(),
         _ => "see the hub log on openwrt (`logread -e service-manager`)".into(),
     };
     Err(CtlError::Failed { msg: format!("{path}: HTTP {code}: {hub_msg}"), hint, status: Some(code) })

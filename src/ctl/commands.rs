@@ -86,14 +86,14 @@ fn status(p: &mut lexopt::Parser) -> Result<(), CtlError> {
 }
 
 fn print_nodes(nodes: &[Value]) {
-    let mut t = Table::new(&["node", "connectivity", "freshness", "last seen", "agent", "platform"]);
+    let mut t = Table::new(&["node", "connectivity", "freshness", "last seen", "controller", "platform"]);
     for n in nodes {
         t.row(vec![
             field(n, &["name", "node", "id"]),
             field(n, &["connectivity", "status", "state"]),
             field(n, &["freshness"]),
             field(n, &["last_seen", "last_seen_ms", "last_push_ms"]),
-            field(n, &["agent_version", "version"]),
+            field(n, &["controller_version", "version"]),
             match (n.get("platform").and_then(|p| p.get("os")), n.get("platform").and_then(|p| p.get("arch"))) {
                 (Some(os), Some(arch)) => format!("{}/{}", os.as_str().unwrap_or("?"), arch.as_str().unwrap_or("?")),
                 _ => field(n, &["os"]),
@@ -439,7 +439,7 @@ fn rm(p: &mut lexopt::Parser) -> Result<(), CtlError> {
     if a.json() {
         print_json(&v, true);
     } else {
-        println!("removed {id} (the agent unloads it; logs are kept)");
+        println!("removed {id} (the controller unloads it; logs are kept)");
     }
     Ok(())
 }

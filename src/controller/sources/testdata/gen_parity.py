@@ -1,7 +1,7 @@
 """Regenerates parity.json from the AMS Python sources (the oracle for the Rust port).
 
 Usage: python3 gen_parity.py <ams-repo>/src > parity.json   (AMS commit ec9baac)
-Every case is (input -> what AMS decided); src/agent/sources tests replay them.
+Every case is (input -> what AMS decided); src/controller/sources tests replay them.
 """
 import json
 import random
