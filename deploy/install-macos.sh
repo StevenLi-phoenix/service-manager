@@ -1,33 +1,33 @@
 #!/usr/bin/env bash
 # Install or upgrade service-manager on macOS (mini).
 #
-#   deploy/install-macos.sh --from <file|http(s) URL> [--sha256 HEX] [--hub URL] [--node mini] [--no-agent]
+#   deploy/install-macos.sh --from <file|http(s) URL> [--sha256 HEX] [--hub URL] [--node mini] [--no-controller]
 #
 # 1. Fetches the binary into a temp file next to ~/srv/bin/service-manager.
 # 2. Verifies it before replacing anything: optional SHA-256, a valid signature whose identifier
 #    is app.lishuyu.service-manager and team 88U7V98QAC (the FDA grant is tied to this identity
 #    and path), and that it runs (`version --json`).
 # 3. Replaces ~/srv/bin/service-manager atomically (rename in the same directory).
-# 4. Writes the agent LaunchAgent app.lishuyu.service-manager.agent from the template and
+# 4. Writes the controller LaunchAgent app.lishuyu.service-manager.controller from the template and
 #    (re)starts it. Running services keep going: each `service-manager launch` holds its own inode.
 set -euo pipefail
 
 IDENT=app.lishuyu.service-manager
 TEAM=88U7V98QAC
-LABEL=app.lishuyu.service-manager.agent
+LABEL=app.lishuyu.service-manager.controller
 DEST_DIR="$HOME/srv/bin"
 DEST="$DEST_DIR/service-manager"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
-from="" sha="" hub="http://100.114.202.12:8790" node="mini" agent=1
+from="" sha="" hub="http://100.114.202.12:8790" node="mini" controller=1
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--from) from="$2"; shift 2 ;;
 	--sha256) sha="$2"; shift 2 ;;
 	--hub) hub="$2"; shift 2 ;;
 	--node) node="$2"; shift 2 ;;
-	--no-agent) agent=0; shift ;;
+	--no-controller) controller=0; shift ;;
 	-h | --help) sed -n '2,13p' "$0"; exit 0 ;;
 	*) echo "install-macos: unknown argument $1" >&2; exit 2 ;;
 	esac
@@ -70,15 +70,33 @@ mv -f "$tmp" "$DEST"
 trap - EXIT
 log "installed $("$DEST" version) at $DEST (was: $old)"
 
-[ "$agent" = 1 ] || exit 0
+[ "$controller" = 1 ] || exit 0
 
-# agent.toml, token (stdin; empty stdin keeps an existing token) and the LaunchAgent plist
-# (ProgramArguments [~/srv/bin/service-manager, agent]) come from `service-manager agent install`.
+# controller.toml, token (stdin; empty stdin keeps an existing token) and the LaunchAgent plist
+# (ProgramArguments [~/srv/bin/service-manager, controller]) come from `service-manager controller install`.
 uid="$(id -u)"
+# Migration from the pre-rename agent: exactly app.lishuyu.service-manager.agent (never the
+# per-service labels app.lishuyu.service-manager.<id>), and its agent.toml.
+OLD_LABEL=app.lishuyu.service-manager.agent
+OLD_PLIST="$HOME/Library/LaunchAgents/$OLD_LABEL.plist"
+if launchctl print "gui/$uid/$OLD_LABEL" >/dev/null 2>&1; then
+	log "booting out the old $OLD_LABEL"
+	launchctl bootout "gui/$uid/$OLD_LABEL" || true
+	for _ in $(seq 1 50); do
+		launchctl print "gui/$uid/$OLD_LABEL" >/dev/null 2>&1 || break
+		sleep 0.2
+	done
+fi
+[ -f "$OLD_PLIST" ] && { rm -f "$OLD_PLIST"; log "removed $OLD_PLIST"; }
+STATE="${SERVICE_MANAGER_STATE_DIR:-$HOME/.local/state/service-manager}"
+if [ -f "$STATE/agent.toml" ] && [ ! -f "$STATE/controller.toml" ]; then
+	mv "$STATE/agent.toml" "$STATE/controller.toml"
+	log "moved $STATE/agent.toml to controller.toml"
+fi
 if [ -t 0 ]; then
-	"$DEST" agent install --hub "$hub" --node "$node" --bin "$DEST" --no-load </dev/null
+	"$DEST" controller install --hub "$hub" --node "$node" --bin "$DEST" --no-load </dev/null
 else
-	"$DEST" agent install --hub "$hub" --node "$node" --bin "$DEST" --no-load
+	"$DEST" controller install --hub "$hub" --node "$node" --bin "$DEST" --no-load
 fi
 plutil -lint "$PLIST" >/dev/null
 if launchctl print "gui/$uid/$LABEL" >/dev/null 2>&1; then

@@ -1,18 +1,18 @@
-# service-manager agent on Linux (server, phm). Runs as root (Docker socket on server);
+# service-manager controller on Linux (server, phm). Runs as root (Docker socket on server);
 # hardened so it can only write its state directory. Settings in
-# /etc/default/service-manager-agent (see service-manager-agent.env.example).
-# Check the flags against `service-manager agent --help` of the build you install.
+# /etc/default/service-manager-controller (see service-manager-controller.env.example).
+# Check the flags against `service-manager controller --help` of the build you install.
 
 [Unit]
-Description=service-manager agent
+Description=service-manager controller
 Wants=network-online.target
 After=network-online.target tailscaled.service docker.service
 
 [Service]
 Type=simple
-EnvironmentFile=/etc/default/service-manager-agent
+EnvironmentFile=/etc/default/service-manager-controller
 Environment=SERVICE_MANAGER_STATE_DIR=/var/lib/service-manager
-ExecStart=/usr/local/bin/service-manager agent --state /var/lib/service-manager
+ExecStart=/usr/local/bin/service-manager controller --state /var/lib/service-manager
 Restart=always
 RestartSec=5
 StateDirectory=service-manager

@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Install or upgrade the service-manager agent on a systemd host (server, phm). Run as root.
+# Install or upgrade the service-manager controller on a systemd host (server, phm). Run as root.
 #
 #   deploy/install-linux.sh --from <file|http(s) URL> [--sha256 HEX] --node <server|phm> [--hub URL]
 #
 # 1. Fetches the binary into a temp file in /usr/local/bin, checks the SHA-256 (optional) and that
 #    it runs on this machine, then renames it over /usr/local/bin/service-manager (atomic).
-# 2. Installs the unit, writes /etc/default/service-manager-agent if absent, enables and
-#    (re)starts service-manager-agent. State: /var/lib/service-manager (0700).
+# 2. Installs the unit, writes /etc/default/service-manager-controller if absent, enables and
+#    (re)starts service-manager-controller. State: /var/lib/service-manager (0700).
 set -euo pipefail
 
 DEST_DIR=/usr/local/bin
 DEST="$DEST_DIR/service-manager"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-UNIT=/etc/systemd/system/service-manager-agent.service
-ENVF=/etc/default/service-manager-agent
+UNIT=/etc/systemd/system/service-manager-controller.service
+ENVF=/etc/default/service-manager-controller
 
 from="" sha="" node="" hub="http://100.114.202.12:8790"
 while [ $# -gt 0 ]; do
@@ -50,27 +50,43 @@ mv -f "$tmp" "$DEST"
 trap - EXIT
 log "installed $("$DEST" version) at $DEST"
 
-install -m 0644 "$HERE/systemd/service-manager-agent.service" "$UNIT"
+# Migration from the pre-rename agent: stop and remove exactly service-manager-agent.service.
+OLD_UNIT=/etc/systemd/system/service-manager-agent.service
+OLD_ENVF=/etc/default/service-manager-agent
+if [ -f "$OLD_UNIT" ]; then
+	systemctl disable --now service-manager-agent.service >/dev/null 2>&1 || true
+	rm -f "$OLD_UNIT"
+	log "stopped, disabled and removed $OLD_UNIT"
+fi
+if [ -f "$OLD_ENVF" ]; then
+	if [ -f "$ENVF" ]; then rm -f "$OLD_ENVF"; else mv "$OLD_ENVF" "$ENVF"; fi
+	log "migrated $OLD_ENVF"
+fi
+if [ -f /var/lib/service-manager/agent.toml ] && [ ! -f /var/lib/service-manager/controller.toml ]; then
+	mv /var/lib/service-manager/agent.toml /var/lib/service-manager/controller.toml
+	log "moved agent.toml to controller.toml"
+fi
+install -m 0644 "$HERE/systemd/service-manager-controller.service" "$UNIT"
 if [ ! -f "$ENVF" ]; then
 	umask 022
 	printf 'SERVICE_MANAGER_LOG=info\n' >"$ENVF"
 	log "wrote $ENVF"
 fi
-# agent.toml (node, hub) and the node token (stdin; empty stdin keeps an existing token).
+# controller.toml (node, hub) and the node token (stdin; empty stdin keeps an existing token).
 STATE=/var/lib/service-manager
 install -d -m 0700 "$STATE"
 if [ -t 0 ]; then
-	"$DEST" agent install --hub "$hub" --node "$node" --state "$STATE" --no-load </dev/null
+	"$DEST" controller install --hub "$hub" --node "$node" --state "$STATE" --no-load </dev/null
 else
-	"$DEST" agent install --hub "$hub" --node "$node" --state "$STATE" --no-load
+	"$DEST" controller install --hub "$hub" --node "$node" --state "$STATE" --no-load
 fi
 [ -s "$STATE/token" ] || { echo "install-linux: no token in $STATE/token; pipe a node:$node token into this script" >&2; exit 1; }
 systemctl daemon-reload
-systemctl enable service-manager-agent.service >/dev/null
-systemctl restart service-manager-agent.service
+systemctl enable service-manager-controller.service >/dev/null
+systemctl restart service-manager-controller.service
 sleep 1
-systemctl is-active --quiet service-manager-agent.service || {
-	echo "install-linux: service-manager-agent is not active; journalctl -u service-manager-agent -n 50" >&2
+systemctl is-active --quiet service-manager-controller.service || {
+	echo "install-linux: service-manager-controller is not active; journalctl -u service-manager-controller -n 50" >&2
 	exit 1
 }
-log "service-manager-agent active; check with: $DEST doctor"
+log "service-manager-controller active; check with: $DEST doctor"

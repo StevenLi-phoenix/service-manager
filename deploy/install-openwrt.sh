@@ -1,19 +1,19 @@
 #!/bin/sh
 # Install or upgrade service-manager on openwrt (NY N1; BusyBox ash, procd). Run as root.
 #
-#   sh install-openwrt.sh --from <file|http(s) URL> [--sha256 HEX] [--role hub,agent]
+#   sh install-openwrt.sh --from <file|http(s) URL> [--sha256 HEX] [--role hub,controller]
 #
 # Copy this script and the openwrt/ directory next to it (e.g. to /tmp/sm-deploy/). Fetches the
 # binary into a temp file in /usr/bin, checks the SHA-256 (optional) and that it runs, renames it
 # over /usr/bin/service-manager (atomic), installs the procd init scripts for the chosen roles,
-# enables and (re)starts them. Data: /mnt/mmcblk2p4/service-manager/{hub,agent} on the eMMC data partition.
+# enables and (re)starts them. Data: /mnt/mmcblk2p4/service-manager/{hub,controller} on the eMMC data partition.
 set -euo pipefail
 
 DEST_DIR=/usr/bin
 DEST="$DEST_DIR/service-manager"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
-from="" sha="" role="hub,agent"
+from="" sha="" role="hub,controller"
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--from) from="$2"; shift 2 ;;
@@ -53,19 +53,38 @@ log "installed $("$DEST" version) at $DEST"
 
 for r in $(echo "$role" | tr ',' ' '); do
 	case "$r" in
-	hub | agent) ;;
-	*) echo "install-openwrt: unknown role $r (hub, agent)" >&2; exit 2 ;;
+	hub | controller) ;;
+	*) echo "install-openwrt: unknown role $r (hub, controller)" >&2; exit 2 ;;
 	esac
 	name="service-manager-$r"
+	if [ "$r" = controller ]; then
+		# Migration from the pre-rename agent: exactly /etc/init.d/service-manager-agent and its
+		# state directory (spool, token, agent.toml → controller.toml).
+		if [ -f /etc/init.d/service-manager-agent ]; then
+			/etc/init.d/service-manager-agent stop || true
+			/etc/init.d/service-manager-agent disable || true
+			rm -f /etc/init.d/service-manager-agent
+			log "stopped, disabled and removed /etc/init.d/service-manager-agent"
+		fi
+		old=/mnt/mmcblk2p4/service-manager/agent new=/mnt/mmcblk2p4/service-manager/controller
+		if [ -d "$old" ] && [ ! -e "$new" ]; then
+			mv "$old" "$new"
+			log "moved $old to $new"
+		fi
+		if [ -f "$new/agent.toml" ] && [ ! -f "$new/controller.toml" ]; then
+			mv "$new/agent.toml" "$new/controller.toml"
+			log "moved agent.toml to controller.toml"
+		fi
+	fi
 	mkdir -p "/mnt/mmcblk2p4/service-manager/$r"
 	chmod 700 "/mnt/mmcblk2p4/service-manager/$r"
-	if [ "$r" = agent ] && [ ! -s /mnt/mmcblk2p4/service-manager/agent/token ]; then
-		# The hub runs on this box: mint the node token locally and hand it straight to the agent.
-		"$DEST" hub token create --scope node:openwrt --name agent-openwrt --data /mnt/mmcblk2p4/service-manager/hub |
-			"$DEST" agent install --hub http://127.0.0.1:8790 --node openwrt --state /mnt/mmcblk2p4/service-manager/agent --no-load
+	if [ "$r" = controller ] && [ ! -s /mnt/mmcblk2p4/service-manager/controller/token ]; then
+		# The hub runs on this box: mint the node token locally and hand it straight to the controller.
+		"$DEST" hub token create --scope node:openwrt --name controller-openwrt --data /mnt/mmcblk2p4/service-manager/hub |
+			"$DEST" controller install --hub http://127.0.0.1:8790 --node openwrt --state /mnt/mmcblk2p4/service-manager/controller --no-load
 		# The hub is local: a small spool is enough and keeps eMMC use bounded.
-		sed -i "s/^spool_max_bytes.*/spool_max_bytes = 8388608/" /mnt/mmcblk2p4/service-manager/agent/agent.toml
-		log "agent token minted and agent.toml written"
+		sed -i "s/^spool_max_bytes.*/spool_max_bytes = 8388608/" /mnt/mmcblk2p4/service-manager/controller/controller.toml
+		log "controller token minted and controller.toml written"
 	fi
 	cp "$HERE/openwrt/$name.init" "/etc/init.d/$name.new"
 	chmod 755 "/etc/init.d/$name.new"
