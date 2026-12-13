@@ -387,7 +387,7 @@ fn py_lstrip(s: &str) -> &str {
     s.trim_start_matches(py_space)
 }
 
-fn py_truthy(v: &serde_json::Value) -> bool {
+pub(crate) fn py_truthy(v: &serde_json::Value) -> bool {
     use serde_json::Value as V;
     match v {
         V::Null => false,
@@ -401,7 +401,7 @@ fn py_truthy(v: &serde_json::Value) -> bool {
 
 /// Python `str()` of a decoded JSON value (close enough for the cause key; repr of containers is
 /// approximated).
-fn py_str(v: &serde_json::Value) -> String {
+pub(crate) fn py_str(v: &serde_json::Value) -> String {
     use serde_json::Value as V;
     match v {
         V::Null => "None".into(),
