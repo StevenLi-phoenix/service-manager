@@ -34,7 +34,8 @@ COMMANDS (local):
     import-ams [--ams-state ~/srv/.ams] [--out DIR] [--node mini] [--copy-secrets]
                                 AMS declarations → service-manager declarations + parity report
     cutover-from-ams [--dry-run] [--only ID,..] [--rollback] [--offline] [--decls DIR]
-                     [--gate-timeout S] [--skip-check codesign|fda|agent|ports]
+                     [--gate-timeout S] [--skip-check codesign|fda|agent|ports] [--label-prefix P]
+                     [--ams-labels L,..] [--ams-bin PATH]
                                 Move mini's services from AMS to launchd (journal: <state>/cutover.json)
     version [--json]            Print version, target and build info
     launch <id> [--print]       Run service <id> as a child (macOS launchd jobs use this)

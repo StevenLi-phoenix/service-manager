@@ -42,8 +42,9 @@ use crate::ctl::{parse_args, CtlError};
 use crate::model::spec::{Desired, HealthCheck, ServiceSpec};
 use crate::util::{now_ms, rfc3339, DEBUG, WARN};
 
-const AMS_LABEL: &str = "app.lishuyu.ams";
-const AMS_WATCH_LABEL: &str = "app.lishuyu.ams-watch";
+/// LaunchAgents of the AMS supervisor and the LaunchAgent ams-watch (`--ams-labels` overrides,
+/// e.g. for a rehearsal against a stand-in harness).
+const AMS_LABELS: &str = "app.lishuyu.ams,app.lishuyu.ams-watch";
 const EARLY_STOP: &[&str] = &["service-ops", "ams-watch"];
 const RETENTION_DAYS: i64 = 14;
 
@@ -151,6 +152,7 @@ struct Opts {
     skip: BTreeSet<String>,
     gate_timeout: Duration,
     poll: Duration,
+    ams_labels: Vec<String>,
 }
 
 struct Cut {
@@ -165,7 +167,7 @@ struct Cut {
 pub fn main(p: &mut lexopt::Parser) -> Result<i32, CtlError> {
     let a = parse_args(
         p,
-        &["ams-state", "ams-bin", "decls", "only", "node", "label-prefix", "gate-timeout", "skip-check"],
+        &["ams-state", "ams-bin", "decls", "only", "node", "label-prefix", "gate-timeout", "skip-check", "ams-labels"],
         &["dry-run", "rollback", "offline"],
     )?;
     if !a.pos.is_empty() {
@@ -190,6 +192,7 @@ pub fn main(p: &mut lexopt::Parser) -> Result<i32, CtlError> {
         decls: a.val("decls").map(super::expand_tilde).unwrap_or_else(|| l.default_decls()),
         skip,
         gate_timeout: Duration::from_secs(a.num::<u64>("gate-timeout")?.unwrap_or(120)),
+        ams_labels: a.val("ams-labels").unwrap_or(AMS_LABELS).split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
         poll: Duration::from_millis(std::env::var("SERVICE_MANAGER_CUTOVER_POLL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1000)),
     };
     let hub = if o.offline {
@@ -668,7 +671,8 @@ impl Cut {
         }
         if self.o.only.is_none() {
             lines.push(format!(
-                "when every service is done: launchctl bootout {AMS_LABEL} and {AMS_WATCH_LABEL}; park their plists in {} for {RETENTION_DAYS} days",
+                "when every service is done: launchctl bootout {}; park their plists in {} for {RETENTION_DAYS} days",
+                self.o.ams_labels.join(" and "),
                 self.l.archive.display()
             ));
         }
@@ -1020,7 +1024,8 @@ impl Cut {
     fn stop_supervisor(&mut self) -> Result<(), CtlError> {
         self.say("every service runs under launchd; stopping the AMS supervisor");
         super::mkdir_mode(&self.l.archive, 0o700).map_err(|e| CtlError::failed(e, ""))?;
-        for label in [AMS_LABEL, AMS_WATCH_LABEL] {
+        for label in self.o.ams_labels.clone() {
+            let label = label.as_str();
             let plist = self.l.launch_agents.join(format!("{label}.plist"));
             let loaded = launchd::print(label) != Job::NotLoaded;
             if !loaded && !plist.exists() {
