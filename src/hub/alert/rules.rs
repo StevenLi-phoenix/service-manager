@@ -453,8 +453,8 @@ pub fn defaults() -> Vec<Rule> {
             summary: "Health check failing".into(),
             kind: RuleKind::EventState { open: strs(&["health.failed"]), resolve: strs(&["health.recovered"]), for_ms: 0, group_by: strs(&["node", "service", "data.check"]) },
         },
-        th("app-log-errors", "app-error-rate", Warning, "Service log error lines above 1/s (5 min average)", "service.log.errors_rate", &[], None, Avg, 5 * MINUTE, Gt, 1.0, 0, Avg, 0.5),
-        th("caddy-5xx", "app-error-rate", Warning, "Caddy 5xx responses above 0.5/s (5 min average)", "caddy.requests_rate", &[("status", "5xx")], None, Avg, 5 * MINUTE, Gt, 0.5, 0, Avg, 0.2),
+        th("app-log-errors", "app-error-rate", Warning, "Service log error lines above 1/s (5 min average)", "log.lines", &[("level", "error")], None, Avg, 5 * MINUTE, Gt, 1.0, 0, Avg, 0.5),
+        th("caddy-5xx", "app-error-rate", Warning, "Caddy 5xx responses above 0.5/s (5 min average)", "caddy.requests", &[("class", "5xx")], None, Avg, 5 * MINUTE, Gt, 0.5, 0, Avg, 0.2),
         th("cert-expiry", "cert-expiry", Warning, "TLS certificate expires in less than 14 days", "cert.days_left", &[], None, Last, 0, Lt, 14.0, 0, Last, 15.0),
         th("cert-expiry-critical", "cert-expiry", Critical, "TLS certificate expires in less than 3 days", "cert.days_left", &[], None, Last, 0, Lt, 3.0, 0, Last, 4.0),
         Rule {

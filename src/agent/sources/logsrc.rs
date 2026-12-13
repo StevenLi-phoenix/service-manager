@@ -153,7 +153,7 @@ impl Processor {
     pub fn gauges(&self) -> Vec<Gauge> {
         let mut g = vec![];
         for (sev, label) in [(LineSeverity::Warning, "warning"), (LineSeverity::Error, "error"), (LineSeverity::Critical, "critical")] {
-            g.push(Gauge::new("log.lines", &[("service", &self.service), ("level", label)], *self.counts.get(&sev).unwrap_or(&0) as f64));
+            g.push(Gauge::counter("log.lines", &[("service", &self.service), ("level", label)], *self.counts.get(&sev).unwrap_or(&0) as f64));
         }
         g.push(Gauge::new("log.skipped_bytes", &[("service", &self.service)], self.skipped_bytes as f64));
         g
@@ -402,7 +402,7 @@ mod tests {
         p.process(&c, "stderr", &v(&["ERROR db timeout after 1 ms"]), 13.0 * 3600.0);
         assert_eq!(drain(&mut rx)[0].data["reason"], "BACK");
         let g = p.gauges();
-        assert!(g.contains(&Gauge::new("log.lines", &[("service", "asr"), ("level", "error")], 4.0)));
+        assert!(g.contains(&Gauge::counter("log.lines", &[("service", "asr"), ("level", "error")], 4.0)));
     }
 
     #[test]

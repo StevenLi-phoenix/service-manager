@@ -21,6 +21,9 @@ pub struct Gauge {
     pub name: String,
     pub labels: Vec<(String, String)>,
     pub value: f64,
+    /// Cumulative count since the source started: agent-core pushes it with
+    /// `FrameBuilder::counter`, so the frame carries a per-second rate under the same name.
+    pub cumulative: bool,
 }
 
 impl Gauge {
@@ -29,7 +32,11 @@ impl Gauge {
             name: name.into(),
             labels: labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             value,
+            cumulative: false,
         }
+    }
+    pub fn counter(name: &str, labels: &[(&str, &str)], value: f64) -> Gauge {
+        Gauge { cumulative: true, ..Gauge::new(name, labels, value) }
     }
 }
 
