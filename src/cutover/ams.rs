@@ -592,6 +592,7 @@ pub fn convert(decl: &AmsDecl, assigned: Option<&BTreeMap<String, u16>>, ctx: &C
         logs: LogOpts { format: decl.logging.format.clone(), ..LogOpts::default() },
         stop: StopOpts::default(),
         tcc: vec!["fda".into()],
+        docker: Default::default(),
         depends_on: decl.depends_on.clone(),
         labels,
     };

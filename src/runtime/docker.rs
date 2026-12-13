@@ -2,7 +2,7 @@
 //! One HTTP/1 connection per request; the API version is negotiated via `GET /_ping`.
 //! Only the fields we use are modelled; unknown fields are ignored.
 
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
@@ -109,6 +109,10 @@ impl Client {
     }
 
     async fn send(&self, method: &str, path: &str) -> Result<Response<Incoming>> {
+        self.send_body(method, path, None).await
+    }
+
+    async fn send_body(&self, method: &str, path: &str, body: Option<Vec<u8>>) -> Result<Response<Incoming>> {
         let stream = UnixStream::connect(&self.sock)
             .await
             .map_err(|e| format!("connect {}: {e}", self.sock.display()))?;
@@ -125,11 +129,12 @@ impl Client {
         } else {
             format!("/v{}{path}", self.api)
         };
-        let req = Request::builder()
-            .method(method)
-            .uri(&uri)
-            .header("Host", "docker")
-            .body(Empty::<Bytes>::new())
+        let mut req = Request::builder().method(method).uri(&uri).header("Host", "docker");
+        if body.is_some() {
+            req = req.header("Content-Type", "application/json");
+        }
+        let req = req
+            .body(Full::new(Bytes::from(body.unwrap_or_default())))
             .map_err(|e| format!("request {uri}: {e}"))?;
         let resp = tx.send_request(req).await.map_err(|e| format!("{method} {uri}: {e}"))?;
         crate::log!(crate::util::DEBUG, "docker", "{method} {uri} -> {}", resp.status());
@@ -149,6 +154,49 @@ impl Client {
     async fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
         let b = self.get_bytes(path).await?;
         serde_json::from_slice(&b).map_err(|e| format!("GET {path}: decode: {e}"))
+    }
+
+    /// Any method with an optional JSON body; returns (status, body). Bodies are read up to
+    /// `limit` bytes (log streams can be long).
+    pub async fn call(&self, method: &str, path: &str, body: Option<&serde_json::Value>, limit: usize) -> Result<(u16, Bytes)> {
+        let b = body.map(|v| serde_json::to_vec(v).unwrap_or_default());
+        let resp = self.send_body(method, path, b).await?;
+        let status = resp.status().as_u16();
+        let mut body = resp.into_body();
+        let mut out = Vec::new();
+        while let Some(fr) = body.frame().await {
+            let fr = fr.map_err(|e| format!("{method} {path}: body: {e}"))?;
+            if let Ok(d) = fr.into_data() {
+                out.extend_from_slice(&d);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok((status, Bytes::from(out)))
+    }
+
+    /// `call` that maps non-2xx statuses (except `ok_also`, e.g. 304 Not Modified) to errors.
+    pub async fn call_ok(&self, method: &str, path: &str, body: Option<&serde_json::Value>, ok_also: &[u16]) -> Result<Bytes> {
+        let (st, b) = self.call(method, path, body, 8 << 20).await?;
+        if !(200..300).contains(&st) && !ok_also.contains(&st) {
+            let msg = serde_json::from_slice::<serde_json::Value>(&b)
+                .ok()
+                .and_then(|v| v["message"].as_str().map(str::to_string))
+                .unwrap_or_else(|| String::from_utf8_lossy(&b).trim().to_string());
+            return Err(format!("{method} {path}: {st}: {msg}"));
+        }
+        Ok(b)
+    }
+
+    /// Inspect that distinguishes "no such container" (Ok(None)) from other failures.
+    pub async fn inspect_opt(&self, id: &str) -> Result<Option<Inspect>> {
+        let (st, b) = self.call("GET", &format!("/containers/{}/json", qenc(id)), None, 8 << 20).await?;
+        match st {
+            404 => Ok(None),
+            200..=299 => serde_json::from_slice(&b).map(Some).map_err(|e| format!("inspect {id}: decode: {e}")),
+            _ => Err(format!("inspect {id}: {st}: {}", String::from_utf8_lossy(&b).trim())),
+        }
     }
 
     /// `GET /_ping`; stores the daemon's `API-Version` for path prefixes.

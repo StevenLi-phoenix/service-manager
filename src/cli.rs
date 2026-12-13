@@ -37,6 +37,13 @@ COMMANDS (local):
                      [--gate-timeout S] [--skip-check codesign|fda|agent|ports] [--label-prefix P]
                      [--ams-labels L,..] [--ams-bin PATH]
                                 Move mini's services from AMS to launchd (journal: <state>/cutover.json)
+    agent [--config FILE] [--state DIR]
+                                Run the node agent (launchd/systemd/procd start this)
+    agent install --hub URL --node NAME < token
+                                Write agent.toml and token (0600); on macOS also load the
+                                LaunchAgent app.lishuyu.service-manager.agent
+    hub [--listen ADDR:PORT ..] [--data DIR] [--sinks log|dsh,notify,log] [--rules FILE]
+                                Run the hub; `hub token create|list|revoke` manages tokens
     version [--json]            Print version, target and build info
     launch <id> [--print]       Run service <id> as a child (macOS launchd jobs use this)
     help                        Show this help

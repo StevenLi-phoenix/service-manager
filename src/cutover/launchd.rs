@@ -158,6 +158,7 @@ mod tests {
             logs: LogOpts::default(),
             stop: StopOpts::default(),
             tcc: vec![],
+            docker: Default::default(),
             depends_on: vec![],
             labels: Default::default(),
         };
