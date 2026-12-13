@@ -62,7 +62,10 @@ fn dispatch() -> Result<i32, lexopt::Error> {
             Ok(crate::launch::main(&id, print))
         }
         "dev" => crate::agent::dev::main(&mut p),
-        other => Err(format!("unknown command {other:?}; try `service-manager help`").into()),
+        "agent" => crate::agent::main(&mut p),
+        "hub" => crate::hub::main(&mut p),
+        "import-ams" | "cutover-from-ams" => crate::cutover::main(&cmd, &mut p),
+        other => crate::ctl::main(other, &mut p),
     }
 }
 

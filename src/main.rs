@@ -3,11 +3,13 @@
 mod util;
 
 mod agent;
-mod api;
 mod cli;
 mod collect;
+mod ctl;
+mod cutover;
 mod hub;
 mod launch;
+mod model;
 mod paths;
 mod procutil;
 mod runtime;

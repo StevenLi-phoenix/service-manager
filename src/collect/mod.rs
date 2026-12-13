@@ -19,7 +19,7 @@ pub mod macos;
 
 pub const MAX_SERIES: usize = 512;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Gauge,
@@ -30,13 +30,13 @@ pub enum Kind {
 }
 
 /// Identity of one column of a frame.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
 pub struct Series {
     pub name: String,
     /// Sorted (key, value) pairs from closed sets: core index, mount, iface, device, sensor, service.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<(String, String)>,
-    pub unit: &'static str,
+    pub unit: String,
     pub kind: Kind,
 }
 
@@ -54,20 +54,20 @@ impl Series {
 }
 
 /// Why a metric is absent on this node.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct Capability {
-    pub metric: &'static str,
+    pub metric: String,
     pub available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
 pub fn unavailable(metric: &'static str, reason: impl Into<String>) -> Capability {
-    Capability { metric, available: false, reason: Some(reason.into()) }
+    Capability { metric: metric.into(), available: false, reason: Some(reason.into()) }
 }
 
 pub fn available(metric: &'static str) -> Capability {
-    Capability { metric, available: true, reason: None }
+    Capability { metric: metric.into(), available: true, reason: None }
 }
 
 /// One sampling instant: ordered columns and their values.
@@ -153,7 +153,7 @@ impl<'a> FrameBuilder<'a> {
         let mut labels: Vec<(String, String)> =
             labels.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
         labels.sort();
-        self.frame.columns.push(Series { name: name.to_string(), labels, unit, kind });
+        self.frame.columns.push(Series { name: name.to_string(), labels, unit: unit.to_string(), kind });
         self.frame.values.push(value);
     }
 
