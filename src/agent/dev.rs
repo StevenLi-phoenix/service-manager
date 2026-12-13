@@ -10,6 +10,7 @@ service-manager dev <command>
     wait-exit <pid>...          Block until each pid exits (kqueue NOTE_EXIT on macOS, pidfd on Linux);
                                 prints one JSON line per exit with the wall-clock time
     footprint <pid>...          Print memory footprint (macOS phys_footprint / Linux RSS) per pid
+    time-read <file>...         Average wall/CPU microseconds to read each file (100 reads)
     collect [--ticks N] [--interval-ms MS] [--print]
                                 Run the node collector N times (default 30, every 10000 ms) and
                                 print per-tick CPU time, wall time and RSS percentiles as JSON;
@@ -46,6 +47,24 @@ pub fn main(p: &mut lexopt::Parser) -> Result<i32, lexopt::Error> {
                 }
             }
             bench_collect(ticks.max(1), interval_ms, print);
+            Ok(0)
+        }
+        "time-read" => {
+            // Average cost of reading each file (procfs generation is per-kernel).
+            while let Some(a) = p.next()? {
+                let Value(v) = a else { return Err(a.unexpected()) };
+                let path = v.string()?;
+                let c0 = crate::util::self_cpu_us();
+                let t0 = std::time::Instant::now();
+                let mut n = 0;
+                for _ in 0..100 {
+                    n = std::fs::read(&path).map(|b| b.len()).unwrap_or(0);
+                }
+                println!(
+                    "{}",
+                    serde_json::json!({"path": path, "bytes": n, "wall_us": t0.elapsed().as_micros() as u64 / 100, "cpu_us": (crate::util::self_cpu_us() - c0) / 100})
+                );
+            }
             Ok(0)
         }
         other => Err(format!("unknown dev command {other:?}").into()),

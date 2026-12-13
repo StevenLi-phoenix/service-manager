@@ -7,6 +7,17 @@ use std::fs;
 
 use super::{Capability, Collector, FrameBuilder, Kind, SelfStats, available, unavailable};
 
+/// Debug timing of one collector section (`SERVICE_MANAGER_LOG=debug`).
+struct Lap(std::time::Instant);
+impl Lap {
+    fn mark(&mut self, what: &str) {
+        if crate::util::enabled(crate::util::DEBUG) {
+            crate::log!(crate::util::DEBUG, "collect", "{what}: {} us", self.0.elapsed().as_micros());
+        }
+        self.0 = std::time::Instant::now();
+    }
+}
+
 fn read(path: &str) -> Option<String> {
     fs::read_to_string(path).ok()
 }
@@ -69,6 +80,10 @@ fn diskstats(text: &str) -> Vec<DiskStat> {
                 return None;
             }
             let dev = f[2];
+            // eMMC boot and RPMB areas are not data disks.
+            if dev.starts_with("mmcblk") && (dev.contains("boot") || dev.contains("rpmb")) {
+                return None;
+            }
             if !KEEP.iter().any(|p| dev.starts_with(p)) || !std::path::Path::new(&format!("/sys/block/{dev}")).exists() {
                 return None;
             }
@@ -91,13 +106,13 @@ struct NetStat {
 }
 
 fn netdev(text: &str) -> Vec<NetStat> {
-    const SKIP: &[&str] = &["lo", "veth", "docker", "br-", "virbr", "dummy", "sit", "ip6tnl", "teql", "ifb", "gre", "erspan"];
+    const SKIP: &[&str] = &["lo", "veth", "docker", "virbr", "dummy", "sit", "ip6tnl", "teql", "ifb", "gre", "erspan"];
     text.lines()
         .skip(2)
         .filter_map(|l| {
             let (name, rest) = l.split_once(':')?;
             let name = name.trim();
-            if SKIP.iter().any(|p| name.starts_with(p)) {
+            if SKIP.iter().any(|p| name.starts_with(p)) || is_docker_bridge(name) {
                 return None;
             }
             let v: Vec<u64> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
@@ -107,6 +122,11 @@ fn netdev(text: &str) -> Vec<NetStat> {
             Some(NetStat { iface: name.to_string(), rx: v[0], tx: v[8], errors: v[2] + v[10] })
         })
         .collect()
+}
+
+/// Docker's user-defined networks are `br-<12 hex>`; OpenWrt's `br-lan` is a real LAN.
+fn is_docker_bridge(name: &str) -> bool {
+    name.strip_prefix("br-").is_some_and(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn iface_up(name: &str) -> f64 {
@@ -185,12 +205,14 @@ fn unescape(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// (sensor label, °C) from hwmon and thermal zones.
-fn temperatures() -> Vec<(String, f64)> {
+/// (sensor label, file) for hwmon inputs, or thermal zones when there is no hwmon.
+/// Resolved once; reading a file per tick is cheap, walking sysfs is not (3 ms on the N1).
+fn temperature_sensors() -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Ok(dir) = fs::read_dir("/sys/class/hwmon") {
-        for h in dir.flatten() {
-            let p = h.path();
+        let mut hw: Vec<_> = dir.flatten().map(|h| h.path()).collect();
+        hw.sort();
+        for p in hw {
             let chip = read(&format!("{}/name", p.display())).unwrap_or_default().trim().to_string();
             let Ok(files) = fs::read_dir(&p) else { continue };
             let mut inputs: Vec<String> = files
@@ -204,9 +226,7 @@ fn temperatures() -> Vec<(String, f64)> {
                 let label = read(&format!("{}/{idx}_label", p.display()))
                     .map(|s| s.trim().to_string())
                     .unwrap_or_else(|| idx.to_string());
-                if let Some(v) = read(&format!("{}/{f}", p.display())).and_then(|s| s.trim().parse::<f64>().ok()) {
-                    out.push((format!("{chip}/{label}"), v / 1000.0));
-                }
+                out.push((format!("{chip}/{label}"), format!("{}/{f}", p.display())));
             }
         }
     }
@@ -216,31 +236,37 @@ fn temperatures() -> Vec<(String, f64)> {
             zones.sort();
             for z in zones {
                 let ty = read(&format!("{}/type", z.display())).unwrap_or_default().trim().to_string();
-                if let Some(v) = read(&format!("{}/temp", z.display())).and_then(|s| s.trim().parse::<f64>().ok()) {
-                    out.push((ty, v / 1000.0));
-                }
+                out.push((ty, format!("{}/temp", z.display())));
             }
         }
     }
+    // Keep only sensors that read now.
+    out.retain(|(_, f)| read(f).is_some_and(|s| s.trim().parse::<f64>().is_ok()));
     out.truncate(16);
     out
 }
 
-fn cpu_frequency_hz() -> Option<f64> {
-    let dir = fs::read_dir("/sys/devices/system/cpu").ok()?;
-    let mut sum = 0.0;
-    let mut n = 0.0;
-    for e in dir.flatten() {
-        let name = e.file_name().into_string().unwrap_or_default();
-        if !name.starts_with("cpu") || !name[3..].chars().all(|c| c.is_ascii_digit()) || name.len() == 3 {
-            continue;
-        }
-        if let Some(khz) = read(&format!("/sys/devices/system/cpu/{name}/cpufreq/scaling_cur_freq")).and_then(|s| s.trim().parse::<f64>().ok()) {
-            sum += khz * 1000.0;
-            n += 1.0;
-        }
-    }
-    (n > 0.0).then(|| sum / n)
+fn read_milli(path: &str) -> f64 {
+    read(path).and_then(|s| s.trim().parse::<f64>().ok()).map(|v| v / 1000.0).unwrap_or(f64::NAN)
+}
+
+/// scaling_cur_freq files, one per cpu.
+fn cpufreq_files() -> Vec<String> {
+    let Ok(dir) = fs::read_dir("/sys/devices/system/cpu") else { return vec![] };
+    let mut out: Vec<String> = dir
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.len() > 3 && n.starts_with("cpu") && n[3..].bytes().all(|b| b.is_ascii_digit()))
+        .map(|n| format!("/sys/devices/system/cpu/{n}/cpufreq/scaling_cur_freq"))
+        .filter(|f| read(f).is_some())
+        .collect();
+    out.sort();
+    out
+}
+
+fn cpu_frequency_hz(files: &[String]) -> f64 {
+    let v: Vec<f64> = files.iter().map(|f| read_milli(f) * 1e6).filter(|x| !x.is_nan()).collect();
+    if v.is_empty() { f64::NAN } else { v.iter().sum::<f64>() / v.len() as f64 }
 }
 
 fn physical_cores() -> Option<u64> {
@@ -268,14 +294,28 @@ fn process_count() -> Option<u64> {
     Some(n as u64)
 }
 
+/// Slow series (architecture §6.2 "60 s"): refreshed every `SLOW_EVERY` ticks, and the
+/// latest reading is repeated in the frames between refreshes.
+const SLOW_EVERY: u32 = 6;
+
+#[derive(Default)]
+struct Slow {
+    temps: Vec<(String, f64)>,
+    freq: f64,
+    fs: Vec<Fs>,
+    nproc: f64,
+}
+
 pub struct LinuxCollector {
     boot: u64,
     page: u64,
     prev_cpu: Option<Vec<(u64, u64)>>,
     physical: Option<u64>,
     has_psi: bool,
-    has_temp: bool,
-    has_freq: bool,
+    sensors: Vec<(String, String)>,
+    freq_files: Vec<String>,
+    tick: u32,
+    slow: Slow,
     me: SelfStats,
 }
 
@@ -289,8 +329,10 @@ impl LinuxCollector {
             prev_cpu: None,
             physical: physical_cores(),
             has_psi: std::path::Path::new("/proc/pressure/memory").exists(),
-            has_temp: !temperatures().is_empty(),
-            has_freq: cpu_frequency_hz().is_some(),
+            sensors: temperature_sensors(),
+            freq_files: cpufreq_files(),
+            tick: 0,
+            slow: Slow::default(),
             me: SelfStats::default(),
         }
     }
@@ -303,7 +345,18 @@ impl Collector for LinuxCollector {
 
     fn collect(&mut self, b: &mut FrameBuilder<'_>) {
         let t0 = std::time::Instant::now();
+        let mut lap = Lap(t0);
         let nan = f64::NAN;
+        if self.tick % SLOW_EVERY == 0 {
+            self.slow = Slow {
+                temps: self.sensors.iter().map(|(l, f)| (l.clone(), read_milli(f))).collect(),
+                freq: cpu_frequency_hz(&self.freq_files),
+                fs: filesystems(&read("/proc/self/mountinfo").unwrap_or_default()),
+                nproc: process_count().map(|n| n as f64).unwrap_or(nan),
+            };
+            lap.mark("slow refresh");
+        }
+        self.tick = self.tick.wrapping_add(1);
 
         // CPU.
         let stat = read("/proc/stat").unwrap_or_default();
@@ -325,10 +378,11 @@ impl Collector for LinuxCollector {
         self.prev_cpu = Some(cur);
         b.push("node.cpu.logical", &[], "1", Kind::Info, if ncores > 0 { ncores as f64 } else { nan });
         b.push("node.cpu.physical", &[], "1", Kind::Info, self.physical.map(|x| x as f64).unwrap_or(nan));
-        if self.has_freq {
-            b.gauge("node.cpu.frequency_hz", &[], "Hz", cpu_frequency_hz().unwrap_or(nan));
+        if !self.freq_files.is_empty() {
+            b.gauge("node.cpu.frequency_hz", &[], "Hz", self.slow.freq);
         }
 
+        lap.mark("cpu");
         let la: Vec<f64> = read("/proc/loadavg")
             .map(|s| s.split_whitespace().take(3).filter_map(|x| x.parse().ok()).collect())
             .unwrap_or_default();
@@ -336,6 +390,7 @@ impl Collector for LinuxCollector {
         b.gauge("node.load.5m", &[], "1", la.get(1).copied().unwrap_or(nan));
         b.gauge("node.load.15m", &[], "1", la.get(2).copied().unwrap_or(nan));
 
+        lap.mark("load");
         // Memory.
         let mi = read("/proc/meminfo").unwrap_or_default();
         let m = |k| meminfo(&mi, k).map(|v| v as f64).unwrap_or(nan);
@@ -358,14 +413,16 @@ impl Collector for LinuxCollector {
         b.counter("node.swap.out_bytes_rate", &[], "bytes/s", kv(&vm, "pswpout").map(|p| p * self.page));
         b.counter("node.oom_kill_rate", &[], "1/s", kv(&vm, "oom_kill"));
 
+        lap.mark("memory");
         // Filesystems.
-        for fs in filesystems(&read("/proc/self/mountinfo").unwrap_or_default()) {
+        for fs in &self.slow.fs {
             let l = [("mount", fs.mount.as_str())];
             b.gauge("node.fs.size_bytes", &l, "bytes", fs.size as f64);
             b.gauge("node.fs.used_bytes", &l, "bytes", fs.used as f64);
             b.gauge("node.fs.avail_bytes", &l, "bytes", fs.avail as f64);
         }
 
+        lap.mark("filesystems");
         // Disks.
         for d in diskstats(&read("/proc/diskstats").unwrap_or_default()) {
             let l = [("device", d.dev.as_str())];
@@ -374,6 +431,7 @@ impl Collector for LinuxCollector {
             b.counter("node.disk.ops_rate", &l, "ops/s", Some(d.ops));
         }
 
+        lap.mark("disks");
         // Network.
         for n in netdev(&read("/proc/net/dev").unwrap_or_default()) {
             let l = [("iface", n.iface.as_str())];
@@ -383,19 +441,20 @@ impl Collector for LinuxCollector {
             b.gauge("node.net.up", &l, "bool", iface_up(&n.iface));
         }
 
+        lap.mark("network");
         // Temperatures.
-        if self.has_temp {
-            for (sensor, c) in temperatures() {
-                b.gauge("node.temperature.celsius", &[("sensor", &sensor)], "Cel", c);
-            }
+        for (sensor, c) in &self.slow.temps {
+            b.gauge("node.temperature.celsius", &[("sensor", sensor)], "Cel", *c);
         }
 
+        lap.mark("temperatures");
         // Uptime, boot, processes.
         let up = read("/proc/uptime").and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok());
         b.gauge("node.uptime_seconds", &[], "s", up.unwrap_or(nan));
         b.push("node.boot_time", &[], "s", Kind::Info, if self.boot > 0 { self.boot as f64 } else { nan });
-        b.gauge("node.process.count", &[], "1", process_count().map(|n| n as f64).unwrap_or(nan));
+        b.gauge("node.process.count", &[], "1", self.slow.nproc);
 
+        lap.mark("uptime+processes");
         self.me.push(b);
         self.me.tick_done(t0);
     }
@@ -412,10 +471,10 @@ impl Collector for LinuxCollector {
         if !self.has_psi {
             c.push(unavailable("node.memory.psi", "/proc/pressure/memory missing (kernel without CONFIG_PSI or psi=0)"));
         }
-        if !self.has_temp {
+        if self.sensors.is_empty() {
             c.push(unavailable("node.temperature.celsius", "no hwmon or thermal zone readable"));
         }
-        if !self.has_freq {
+        if self.freq_files.is_empty() {
             c.push(unavailable("node.cpu.frequency_hz", "no cpufreq scaling_cur_freq"));
         }
         c
@@ -439,9 +498,10 @@ mod tests {
         let st = "cpu  10 0 10 70 10 0 0 0 0 0\ncpu0 5 0 5 35 5 0 0 0 0 0\n";
         assert_eq!(cpu_jiffies(st), vec![(20, 100), (10, 50)]);
         assert_eq!(unescape("/mnt/a\\040b"), "/mnt/a b");
-        let nd = "Inter-|...\n face |...\n  eth0: 100 1 2 0 0 0 0 0 200 3 4 0 0 0 0 0\n    lo: 5 0 0 0 0 0 0 0 5 0 0 0 0 0 0 0\n";
+        let nd = "Inter-|...\n face |...\n  eth0: 100 1 2 0 0 0 0 0 200 3 4 0 0 0 0 0\n    lo: 5 0 0 0 0 0 0 0 5 0 0 0 0 0 0 0\nbr-0123456789ab: 1 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0\n";
         let n = netdev(nd);
         assert_eq!(n.len(), 1);
         assert_eq!((n[0].rx, n[0].tx, n[0].errors), (100, 200, 6));
+        assert!(is_docker_bridge("br-0123456789ab") && !is_docker_bridge("br-lan"));
     }
 }
