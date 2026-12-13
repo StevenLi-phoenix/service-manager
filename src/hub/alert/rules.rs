@@ -430,7 +430,9 @@ pub fn defaults() -> Vec<Rule> {
         th("macos-memory-pressure-critical", "macos-memory-pressure", Critical, "macOS memory pressure critical for 1 min", "node.memory.pressure", &[], None, Min, MINUTE, Ge, 2.0, 0, Max, 2.0),
         th("swap-thrash", "swap-thrash", Warning, "Swap-out above 10 MB/s (10 min average)", "node.swap.out_bytes_rate", &[], None, Avg, 10 * MINUTE, Gt, 10e6, 0, Avg, 5e6),
         th("disk-used-90", "disk-full", Warning, "Filesystem more than 90% used", "node.fs.used_bytes", &[], Some("node.fs.size_bytes"), Last, 0, Gt, 0.9, 2 * MINUTE, Last, 0.88),
-        th("disk-avail-low", "disk-full", Warning, "Filesystem has less than 5 GiB free", "node.fs.avail_bytes", &[], None, Last, 0, Lt, 5.0 * GIB, 2 * MINUTE, Last, 6.0 * GIB),
+        // Absolute free-space floor only where disks are large (mini; ams-watch parity). Small
+        // partitions (openwrt's 1 GB root, /boot) are covered by the percentage rules above/below.
+        th("disk-avail-low", "disk-full", Warning, "Filesystem has less than 5 GiB free", "node.fs.avail_bytes", &[("node", "mini")], None, Last, 0, Lt, 5.0 * GIB, 2 * MINUTE, Last, 6.0 * GIB),
         th("disk-used-95", "disk-full", Critical, "Filesystem more than 95% used", "node.fs.used_bytes", &[], Some("node.fs.size_bytes"), Last, 0, Gt, 0.95, 2 * MINUTE, Last, 0.93),
         Rule {
             id: "node-offline".into(),
