@@ -10,6 +10,10 @@ service-manager dev <command>
     wait-exit <pid>...          Block until each pid exits (kqueue NOTE_EXIT on macOS, pidfd on Linux);
                                 prints one JSON line per exit with the wall-clock time
     footprint <pid>...          Print memory footprint (macOS phys_footprint / Linux RSS) per pid
+    sim-storage [--db PATH] [--nodes 4] [--cols 150] [--days 30] [--interval-s 10]
+                [--raw-days 7] [--m5-days 90] [--h1-days 730] [--frames-per-commit 1] [--queries 200]
+                                Fast-forward frames into a fresh SQLite file (deleted first), with
+                                rollups and retention; prints size, bytes written, query latency
     time-read <file>...         Average wall/CPU microseconds to read each file (100 reads)
     collect [--ticks N] [--interval-ms MS] [--print]
                                 Run the node collector N times (default 30, every 10000 ms) and
@@ -48,6 +52,42 @@ pub fn main(p: &mut lexopt::Parser) -> Result<i32, lexopt::Error> {
             }
             bench_collect(ticks.max(1), interval_ms, print);
             Ok(0)
+        }
+        "sim-storage" => {
+            let mut o = crate::store::sim::Opts {
+                db: std::path::PathBuf::from("/tmp/service-manager-sim.db"),
+                nodes: 4,
+                cols: 150,
+                days: 30,
+                interval_s: 10,
+                raw_days: 7,
+                m5_days: 90,
+                h1_days: 730,
+                frames_per_commit: 1,
+                queries: 200,
+            };
+            while let Some(a) = p.next()? {
+                match a {
+                    Long("db") => o.db = p.value()?.into(),
+                    Long("nodes") => o.nodes = p.value()?.parse()?,
+                    Long("cols") => o.cols = p.value()?.parse()?,
+                    Long("days") => o.days = p.value()?.parse()?,
+                    Long("interval-s") => o.interval_s = p.value()?.parse()?,
+                    Long("raw-days") => o.raw_days = p.value()?.parse()?,
+                    Long("m5-days") => o.m5_days = p.value()?.parse()?,
+                    Long("h1-days") => o.h1_days = p.value()?.parse()?,
+                    Long("frames-per-commit") => o.frames_per_commit = p.value()?.parse()?,
+                    Long("queries") => o.queries = p.value()?.parse()?,
+                    other => return Err(other.unexpected()),
+                }
+            }
+            match crate::store::sim::run(&o) {
+                Ok(v) => {
+                    println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                    Ok(0)
+                }
+                Err(e) => Err(format!("sim-storage: {e}").into()),
+            }
         }
         "time-read" => {
             // Average cost of reading each file (procfs generation is per-kernel).
