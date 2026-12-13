@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- 2026-12-13 01:05 — CI: the macOS test and the apple-darwin builds (10x billed minutes) run only for v* tags and manual runs; pushes and PRs run the Linux jobs.
+
 ### Added
 
 - 2026-12-13 00:10 — `service-manager agent`: hello/push loop with a 64 MiB disk spool (frames dropped before events, `data.gap`, monotonic batch numbers, replay flag), immediate push for warning+ events, `need_schema` resend, spec resync via `/v1/specs`, protocol-mismatch backoff.
