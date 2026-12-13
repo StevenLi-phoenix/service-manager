@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- 2026-12-12 23:06 — Rust crate and CI: tests on macOS and Linux, four release targets with a 6 MiB budget check and `SHA256SUMS`.
+- 2026-12-12 23:06 — `service-manager launch <id>`: clean environment and secrets from 0600 files, child spawned in the same process group, signals forwarded, the child's exit status or signal re-raised.
+- 2026-12-12 23:06 — `launch` enforces the stop timeout on the whole process group and kills a previous run's leftovers before starting; launchd SIGKILLs only the main process.
+- 2026-12-12 23:06 — Node collectors for macOS (Mach, sysctl, routing socket, IOKit) and Linux/OpenWrt (procfs, sysfs), with counter-to-rate reset detection, NaN for missing values and a capability list.
+- 2026-12-12 23:06 — Hub frame store in SQLite with 5 min / 1 h rollups and retention, plus `dev sim-storage` for the capacity experiment.
+- 2026-12-12 23:06 — Phase 0 evidence: launchd semantics (`docs/evidence/phase0-launchd.md`).
 - 2026-12-12 21:53 — Architecture assessment of AMS and the hosts (`docs/assessment.md`).
 - 2026-12-12 21:53 — Target architecture for `service-manager agent` / `hub` / `launch`, with ams as the TCC/FDA host (`docs/architecture.md`).
 - 2026-12-12 21:53 — Cutover plan from AMS: parity checklist, rehearsal, rollback, phases with acceptance criteria, benchmark methods, open decisions (`docs/plan.md`).
