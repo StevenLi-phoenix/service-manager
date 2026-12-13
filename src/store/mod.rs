@@ -199,6 +199,68 @@ impl FrameStore {
         Ok(())
     }
 
+    /// Raw insert that leaves the in-memory rollups alone (a late or replayed frame whose bucket
+    /// is already closed); follow with `rebuild_bucket`. Returns whether a row was added.
+    pub fn insert_raw(&self, node_id: i64, ts: i64, schema_id: i64, values: &[f32]) -> rusqlite::Result<bool> {
+        let n = self
+            .conn
+            .prepare_cached("INSERT OR IGNORE INTO frames_raw(node_id, ts, schema_id, data) VALUES (?1, ?2, ?3, ?4)")?
+            .execute(params![node_id, ts, schema_id, encode(values)])?;
+        Ok(n > 0)
+    }
+
+    /// Start of the bucket the in-memory accumulator of `tier` is collecting for this node.
+    pub fn open_bucket(&self, node_id: i64, tier: Tier) -> Option<i64> {
+        self.acc.get(&(node_id, tier)).map(|a| a.bucket)
+    }
+
+    pub fn has_raw(&self, node_id: i64, ts: i64) -> rusqlite::Result<bool> {
+        self.conn
+            .prepare_cached("SELECT 1 FROM frames_raw WHERE node_id = ?1 AND ts = ?2")?
+            .query_row(params![node_id, ts], |_| Ok(()))
+            .optional()
+            .map(|o| o.is_some())
+    }
+
+    /// Recomputes one rollup bucket from raw frames (only frames with the bucket's last schema
+    /// count, as on the live path). The open bucket replaces the in-memory accumulator; a closed
+    /// bucket is written out.
+    pub fn rebuild_bucket(&mut self, node_id: i64, tier: Tier, bucket: i64) -> rusqlite::Result<()> {
+        let rows: Vec<(i64, Vec<u8>)> = {
+            let mut st = self.conn.prepare_cached(
+                "SELECT schema_id, data FROM frames_raw WHERE node_id = ?1 AND ts >= ?2 AND ts < ?3 ORDER BY ts",
+            )?;
+            st.query_map(params![node_id, bucket, bucket + tier.width_ms()], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        let Some(last_sid) = rows.last().map(|r| r.0) else { return Ok(()) };
+        let cols = self.columns(last_sid)?.len();
+        let mut acc = Acc::new(bucket, last_sid, cols);
+        for (_, data) in rows.iter().filter(|r| r.0 == last_sid) {
+            let v: Vec<f32> = (0..cols).map(|i| decode_at(data, i).unwrap_or(f32::NAN)).collect();
+            acc.add(&v);
+        }
+        if self.open_bucket(node_id, tier) == Some(bucket) {
+            self.acc.insert((node_id, tier), acc);
+        } else {
+            self.write_rollup(node_id, tier, &acc)?;
+        }
+        Ok(())
+    }
+
+    /// After a restart: rebuilds the accumulators of the newest bucket of each rollup tier from
+    /// raw frames, so the bucket that was open when the hub stopped is not lost.
+    pub fn resume(&mut self, node_id: i64) -> rusqlite::Result<()> {
+        let Some(last) = self.latest_ts(node_id)? else { return Ok(()) };
+        for tier in [Tier::M5, Tier::H1] {
+            let bucket = last - last.rem_euclid(tier.width_ms());
+            // Mark it open first so rebuild_bucket keeps it in memory.
+            self.acc.insert((node_id, tier), Acc::new(bucket, 0, 0));
+            self.rebuild_bucket(node_id, tier, bucket)?;
+        }
+        Ok(())
+    }
+
     fn write_rollup(&self, node_id: i64, tier: Tier, a: &Acc) -> rusqlite::Result<()> {
         let sql = format!("INSERT OR REPLACE INTO {}(node_id, ts, schema_id, data) VALUES (?1, ?2, ?3, ?4)", tier.table());
         self.conn.prepare_cached(&sql)?.execute(params![node_id, a.bucket, a.schema_id, encode(&a.values())])?;
@@ -253,7 +315,6 @@ impl FrameStore {
         self.conn.query_row(&format!("SELECT count(*) FROM {}", tier.table()), [], |r| r.get(0))
     }
 
-    #[allow(dead_code)]
     pub fn latest_ts(&self, node_id: i64) -> rusqlite::Result<Option<i64>> {
         self.conn
             .query_row("SELECT max(ts) FROM frames_raw WHERE node_id = ?1", [node_id], |r| r.get(0))
