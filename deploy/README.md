@@ -4,7 +4,7 @@
 
 | 文件 | 装到哪 | 作用 |
 |---|---|---|
-| `openwrt/service-manager-hub.init` | openwrt `/etc/init.d/service-manager-hub` | hub，数据在 eMMC 数据分区 `/mnt/mmcblk2p4/service-manager/hub`（不放 USB 盘），保留期 `--keep raw=2d,5m=30d,1h=365d,events=30d,event-rows=50000`（约 210 MB），监听 `127.0.0.1:8790` 与 tailnet `100.114.202.12:8790`，`SINKS=log`（预演） |
+| `openwrt/service-manager-hub.init` | openwrt `/etc/init.d/service-manager-hub` | hub，数据在 eMMC 数据分区 `/mnt/mmcblk2p4/service-manager/hub`（不放 USB 盘），默认保留期稳态约 470 MB，监听 `127.0.0.1:8790` 与 tailnet `100.114.202.12:8790`，`SINKS=log`（预演） |
 | `openwrt/service-manager-agent.init` | openwrt `/etc/init.d/service-manager-agent` | openwrt 的 agent，状态放 eMMC 数据分区 `/mnt/mmcblk2p4/service-manager/agent`（`/var` 是 tmpfs），spool 上限 8 MiB |
 | `systemd/service-manager-agent.service` | server、phm `/etc/systemd/system/` | agent，root 运行，状态 `/var/lib/service-manager`，只可写状态目录 |
 | `systemd/service-manager-agent.env.example` | `/etc/default/service-manager-agent` | `SERVICE_MANAGER_LOG`；节点名与 hub 地址在状态目录的 `agent.toml` |
