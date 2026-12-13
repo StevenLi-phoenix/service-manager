@@ -23,7 +23,7 @@ mini 上的"dsh-runtime → 单账号"迁移由另一个会话进行：AMS 在�
 | AMS harness | 拉起 11 个业务服务：argv、workdir、env、secret、FDA | 每服务一个 LaunchAgent，直接拉起 `service-manager launch <id>`，服务作为它的子进程继承 FDA | `service-manager import-ams` 转换全部声明并给出 diff；在暂存目录生成全部 plist 并 `plutil -lint`；`service-manager launch <id> --print` 展示解析后的 argv、env 名和 secret 名（不显示值）；`service-manager doctor` 显示 FDA 已授予 |
 | AMS secret store | `~/srv/.ams/secrets/<id>/<NAME>` | 逐个文件复制到 service-manager 的 secret 目录（0600，值不经过任何输出） | `service-manager secret check <id>`：每个声明的名字都有值 |
 | AMS 重启策略 | `always`，退避 5–600 s，最多 20 次后放弃并升级 | `KeepAlive`，`ThrottleInterval` 取原 `backoff_s`；launchd 不放弃，改由"崩溃循环"告警报告 | 预演时让替身服务连续崩溃，确认告警一次、launchd 持续拉起 |
-| AMS 停止 | SIGTERM + 超时（bili-svc 330 s、kaorou-daemon 14400 s） | `ExitTimeOut`；重启走 `launchctl kill SIGTERM`；kaorou-daemon 不用 `kickstart -k` | Phase 0 实测 launchd 的信号与超时语义 |
+| AMS 停止 | SIGTERM + 超时（bili-svc 330 s、kaorou-daemon 14400 s） | `ExitTimeOut` + `launch` 的 `stop_timeout_s`（到时 SIGKILL 整个子进程组）；重启走 `launchctl kill SIGTERM` | Phase 0 已实测（[evidence/phase0-launchd.md](./evidence/phase0-launchd.md)）；预演时对 bili-svc 的替身验证 330 s 超时 |
 | AMS 健康探测 | http 检查，`start_period` | `http` 健康检查，同 URL，`start_grace_s` = 原 `start_period_s` | 预演期 24–48 h 内与 `ams ctl status` 的健康结论一致 |
 | AMS 日志 | 全部汇入 `~/srv/logs/ams.err.log`，按严重度升级 | 每服务 `~/srv/logs/<id>/{stdout,stderr}.log`；`log` 源分级 + LogGate → `log.error` | 用 mini 上真实的 escalation journal（8,982 条 + 上一代）离线重放 LogGate，输出与 journal-gate 历史逐条对得上 |
 | ams-log-rotate | 每 6 h、128 MiB × 3 copytruncate | agent 轮转每服务日志 | Phase 0 实测 launchd 日志在截断后续写 |

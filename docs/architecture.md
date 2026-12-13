@@ -65,7 +65,7 @@ FDA 等 TCC 授权只授给 `service-manager` 这一个二进制，一次；它�
 
 - **启动链**：服务的 LaunchAgent `ProgramArguments = [~/srv/bin/service-manager, launch, <id>]`。`launch` 读 agent 落盘的 `launch.json`（argv、workdir、env，0600）和该服务的 secret 文件（0600），清空继承的环境、设好声明的环境，`posix_spawn` 真正的服务作为子进程（同一进程组），然后留在父进程位置：转发 SIGTERM/SIGINT/SIGHUP，以子进程的退出状态退出。TCC 的"责任进程"是 `service-manager`，服务因此继承它的授权。
 - **为什么要留在父进程位置**：launchd 直接拉起的进程自己就是责任进程，若 `execve` 成服务程序（多半是未签名的 Python），身份就变成那个程序，授权随之丢失（[research/macos.md §10](./research/macos.md)）。
-- **launchd 仍是监管者**：`launch` 不重启、不读日志（服务的 stdout/stderr 直接继承 launchd 打开的日志文件）。`launch` 被杀时，launchd 按默认行为（`AbandonProcessGroup = false`）清掉同一进程组里的服务，再按 `KeepAlive` 整体拉起，不留孤儿抢端口。`launch` 不初始化异步运行时，每个约 1 MB footprint，Phase 0 实测。
+- **launchd 仍是监管者**：`launch` 不重启、不读日志（服务的 stdout/stderr 直接继承 launchd 打开的日志文件）。launchd 停止作业时只 SIGKILL 主进程，对进程组其余成员只发一次 SIGTERM（Phase 0 实测），所以 `launch` 自己兜底：收到停止信号后转发，到 `stop_timeout_s - 1` 秒子进程组还在就 SIGKILL 整组；每次启动先按 `run.json`（上一轮 `launch` 与子进程的 pid + 启动时间）清掉上一轮遗留的进程，不留孤儿抢端口。`launch` 不初始化异步运行时，footprint 见 Phase 0 实验 2。
 - **agent 自己**：`service-manager agent` 由 launchd 直接拉起，本身就是责任进程，同样有授权。
 - **授权只给一次、升级不掉**：二进制用 Developer ID（`88U7V98QAC`，本机钥匙串里有该身份）签名，固定 signing identifier（`app.lishuyu.service-manager`）和固定安装路径 `~/srv/bin/service-manager`。TCC 按路径加签名要求匹配，换新版本（同身份签名、同路径原子替换）不需要重新授权——Phase 0 实测确认。安装时由用户在"系统设置 → 隐私与安全性"里给它授一次 FDA（以及以后需要的其他权限）。
 - **授权状态由 service-manager 自己管理**：服务声明里写它需要的权限（例如 `tcc = ["fda"]`）；agent 启动时检测本机实际拿到了哪些（用一次不读内容的 `open` 探测受保护路径），作为节点能力上报。声明需要而本机没有时，产生 `node.tcc_missing` 事件，`service-manager doctor` 给出缺哪一项、去哪里授。
@@ -170,7 +170,7 @@ trait Runtime {
 | `exec.argv` 等 | `ProgramArguments = [~/srv/bin/service-manager, launch, <id>]`（§2.3） | argv、env、secret 不进 plist |
 | `launchd.restart = always / on-failure / never` | `KeepAlive = true` / `{SuccessfulExit = false, Crashed = true}` / `false` | |
 | `launchd.throttle_s` | `ThrottleInterval` | 默认 10 s |
-| `launchd.stop_timeout_s` | `ExitTimeOut` | `kaorou-daemon` 这类排空型服务设 14400 |
+| `launchd.stop_timeout_s` | `ExitTimeOut`，同时写进 `launch.json` 的 `stop_timeout_s` | `kaorou-daemon` 这类排空型服务设 14400；launchd 到时只 SIGKILL 主进程，所以由 `launch` 提前 1 s 清掉整个子进程组（§2.3） |
 | `launchd.process_type` | `ProcessType`，默认 `Standard` | 不默认 `Background`：后台型会被降级 QoS、可能只排到 E 核，推理服务受影响 |
 | 日志 | `StandardOutPath` / `StandardErrorPath` = `~/srv/logs/<id>/{stdout,stderr}.log` | 按服务分开 |
 | — | `RunAtLoad = true`，`LimitLoadToSessionType = Aqua` | |
@@ -180,12 +180,12 @@ trait Runtime {
 | 操作 | 做法 |
 |---|---|
 | 注册并启动 | 写 plist（原子替换）→ `launchctl enable` → `launchctl bootstrap gui/$UID <plist>` |
-| 停止（期望状态 stopped） | `launchctl disable`（持久化到 launchd 的覆盖库，重启后仍停）→ `launchctl bootout` |
+| 停止（期望状态 stopped） | `launchctl disable`（持久化到 launchd 的覆盖库，重启后仍停）→ `launchctl bootout`（立即返回，停止在后台进行；以 kqueue 退出事件为准）。被 disable 的作业 `bootstrap` 会失败（错误 5），所以启动前总是先 `enable` |
 | 重启 | `launchctl kill SIGTERM gui/$UID/<label>`，等 kqueue 收到退出，KeepAlive 拉起新进程；排空型服务先过前置条件检查（§10.4） |
 | 更新声明 | plist 有变化才 `bootout` + `bootstrap`；只改 argv/env/secret 时 plist 不变，重启即可（`service-manager launch` 每次启动都重读 `launch.json`） |
 | 注销 | `bootout`，删 plist 与 `launch.json`，保留日志 |
 
-`launchctl kickstart -k` 发 SIGKILL 还是 SIGTERM、`ExitTimeOut` 在 `kill` 路径是否生效，Phase 0 用测试标签实测后再定（[plan.md](./plan.md) 的 Phase 0）。
+Phase 0 实测（[evidence/phase0-launchd.md](./evidence/phase0-launchd.md)）：`kickstart -k` 发 SIGTERM 并同步等待，超过 `ExitTimeOut` 后 SIGKILL 主进程；`launchctl kill` 只把信号发给主进程；launchd 对进程组的其余成员只补发一次 SIGTERM，不 SIGKILL——忽略 SIGTERM 的子进程会成为孤儿。`launch` 因此自己执行停止超时，并在启动时清理上一轮的遗留进程（§2.3）。
 
 **状态观察**（不轮询）：拿到作业 PID 后用 kqueue `EVFILT_PROC | NOTE_EXIT` 订阅退出；退出事件到达后执行一次 `launchctl print` 取新 PID、`runs`、`last exit code/reason`，生成 `service.crashed` / `restarted` / `stopped` 事件；另每 60 s 用一次 `launchctl list`（一次 exec 列出全部作业）兜底对账，覆盖 agent 自己重启期间错过的事件。`launchctl print` 的文本格式不是 API，解析要宽松，字段缺失时降级为 `unknown` 并让 `launchd` 源报告 failing，而不是猜。
 
@@ -513,7 +513,7 @@ CloudEvents 1.0.2，structured JSON 模式；按规范手写约 30 行 serde 结
 
 | 需求 §15 | 机制 |
 |---|---|
-| service-manager 崩溃，负载照跑 | 服务由 launchd / dockerd 监管与持久化；`service-manager exec` 已 `execve` 掉；agent 不持有服务的 fd |
+| service-manager 崩溃，负载照跑 | 服务由 launchd / dockerd 监管与持久化；每个服务的 `launch` 父进程与 agent 互相独立，agent 崩溃不影响它们；agent 不持有服务的 fd |
 | 节点断网，本地服务照跑 | 同上；agent 本地继续采集与检查 |
 | hub 不可用，本地监控照跑 | agent 写 spool（64 MiB 上限），重连后幂等重放 |
 | 事件消费方断线可续传 | `seq` 游标 + 长轮询 / SSE `Last-Event-ID`；过期游标返回 410 |

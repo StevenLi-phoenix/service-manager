@@ -5,18 +5,7 @@ use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs;
 
-use super::{Capability, Collector, FrameBuilder, Kind, SelfStats, available, unavailable};
-
-/// Debug timing of one collector section (`SERVICE_MANAGER_LOG=debug`).
-struct Lap(std::time::Instant);
-impl Lap {
-    fn mark(&mut self, what: &str) {
-        if crate::util::enabled(crate::util::DEBUG) {
-            crate::log!(crate::util::DEBUG, "collect", "{what}: {} us", self.0.elapsed().as_micros());
-        }
-        self.0 = std::time::Instant::now();
-    }
-}
+use super::{Capability, Collector, FrameBuilder, Kind, Lap, SelfStats, available, unavailable};
 
 fn read(path: &str) -> Option<String> {
     fs::read_to_string(path).ok()

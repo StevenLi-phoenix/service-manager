@@ -6,7 +6,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 
-use super::{Capability, Collector, FrameBuilder, Kind, SelfStats, available, unavailable};
+use super::{Capability, Collector, FrameBuilder, Kind, Lap, SelfStats, available, unavailable};
 
 // ---------------------------------------------------------------- per-process
 
@@ -217,13 +217,19 @@ fn vm_stats() -> Option<libc::vm_statistics64> {
 // ---------------------------------------------------------------- network (NET_RT_IFLIST2)
 
 struct IfStat {
+    index: u16,
     name: String,
     up: bool,
     ibytes: u64,
     obytes: u64,
     errors: u64,
+    has_ipv4: bool,
 }
 
+/// One `NET_RT_IFLIST2` dump gives everything: `RTM_IFINFO2` carries the 64-bit
+/// counters and (in the trailing `sockaddr_dl`) the name; `RTM_NEWADDR` messages carry
+/// the addresses. `if_indextoname` / `getifaddrs` would re-query the kernel per
+/// interface (7.5 ms per tick on mini).
 fn interfaces() -> Option<Vec<IfStat>> {
     let mut mib = [libc::CTL_NET, libc::PF_ROUTE, 0, 0, libc::NET_RT_IFLIST2, 0];
     let mut len = 0usize;
@@ -239,64 +245,84 @@ fn interfaces() -> Option<Vec<IfStat>> {
             return None;
         }
     }
-    let mut out = Vec::new();
+    let buf = &buf[..len];
+    let mut out: Vec<IfStat> = Vec::new();
     let mut off = 0usize;
-    while off + std::mem::size_of::<libc::if_msghdr>() <= len {
+    while off + std::mem::size_of::<libc::if_msghdr>() <= buf.len() {
         let hdr = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const libc::if_msghdr) };
         let msglen = hdr.ifm_msglen as usize;
-        if msglen == 0 {
+        if msglen == 0 || off + msglen > buf.len() {
             break;
         }
-        if hdr.ifm_type as i32 == libc::RTM_IFINFO2 && off + std::mem::size_of::<libc::if_msghdr2>() <= len {
-            let h2 = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const libc::if_msghdr2) };
-            let mut name = [0 as c_char; libc::IF_NAMESIZE];
-            let n = unsafe { libc::if_indextoname(h2.ifm_index as u32, name.as_mut_ptr()) };
-            if !n.is_null() {
-                let d = h2.ifm_data;
-                out.push(IfStat {
-                    name: unsafe { CStr::from_ptr(name.as_ptr()) }.to_string_lossy().into_owned(),
-                    up: h2.ifm_flags & libc::IFF_UP != 0,
-                    ibytes: d.ifi_ibytes,
-                    obytes: d.ifi_obytes,
-                    errors: d.ifi_ierrors + d.ifi_oerrors,
-                });
+        let msg = &buf[off..off + msglen];
+        match hdr.ifm_type as i32 {
+            libc::RTM_IFINFO2 if msglen >= std::mem::size_of::<libc::if_msghdr2>() => {
+                let h2 = unsafe { std::ptr::read_unaligned(msg.as_ptr() as *const libc::if_msghdr2) };
+                let sa = &msg[std::mem::size_of::<libc::if_msghdr2>()..];
+                // sockaddr_dl: len, family, index(2), type, nlen, alen, slen, data...
+                let name = if sa.len() >= 8 && sa[1] as i32 == libc::AF_LINK {
+                    let nlen = sa[5] as usize;
+                    sa.get(8..8 + nlen).map(|n| String::from_utf8_lossy(n).into_owned())
+                } else {
+                    None
+                };
+                if let Some(name) = name {
+                    let d = h2.ifm_data;
+                    out.push(IfStat {
+                        index: h2.ifm_index,
+                        name,
+                        up: h2.ifm_flags & libc::IFF_UP != 0,
+                        ibytes: d.ifi_ibytes,
+                        obytes: d.ifi_obytes,
+                        errors: d.ifi_ierrors + d.ifi_oerrors,
+                        has_ipv4: false,
+                    });
+                }
             }
+            libc::RTM_NEWADDR if msglen >= std::mem::size_of::<libc::ifa_msghdr>() => {
+                let ah = unsafe { std::ptr::read_unaligned(msg.as_ptr() as *const libc::ifa_msghdr) };
+                if ifa_is_ipv4(ah.ifam_addrs, &msg[std::mem::size_of::<libc::ifa_msghdr>()..]) {
+                    if let Some(i) = out.iter_mut().rev().find(|i| i.index == ah.ifam_index) {
+                        i.has_ipv4 = true;
+                    }
+                }
+            }
+            _ => {}
         }
         off += msglen;
     }
     Some(out)
 }
 
+/// Walks the sockaddrs that follow an `ifa_msghdr` (one per bit in `addrs`, in bit
+/// order, each padded to 4 bytes) and reports whether `RTA_IFA` is an IPv4 address.
+fn ifa_is_ipv4(addrs: i32, mut sas: &[u8]) -> bool {
+    for bit in 0..8 {
+        if addrs & (1 << bit) == 0 {
+            continue;
+        }
+        let sa_len = sas.first().copied().unwrap_or(0) as usize;
+        if bit == 5 {
+            // RTA_IFA
+            return sas.get(1).is_some_and(|f| *f as i32 == libc::AF_INET);
+        }
+        let step = if sa_len == 0 { 4 } else { (sa_len + 3) & !3 };
+        if step > sas.len() {
+            return false;
+        }
+        sas = &sas[step..];
+    }
+    false
+}
+
 /// Interfaces worth a series: real links that carried traffic, and tunnels that have an
 /// IPv4 address (Tailscale's utun). The system's link-local-only utuns are skipped.
-fn keep_iface(i: &IfStat, v4: &[String]) -> bool {
+fn keep_iface(i: &IfStat) -> bool {
     const SKIP: &[&str] = &["lo", "gif", "stf", "awdl", "llw", "anpi", "ap", "bridge", "XHC", "pktap", "iptap"];
     if !i.up || (i.ibytes == 0 && i.obytes == 0) || SKIP.iter().any(|p| i.name.starts_with(p)) {
         return false;
     }
-    !i.name.starts_with("utun") || v4.contains(&i.name)
-}
-
-/// Names of interfaces that carry an IPv4 address.
-fn ipv4_ifaces() -> Vec<String> {
-    let mut out = Vec::new();
-    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    if unsafe { libc::getifaddrs(&mut head) } != 0 {
-        return out;
-    }
-    let mut p = head;
-    while !p.is_null() {
-        let ifa = unsafe { &*p };
-        if !ifa.ifa_addr.is_null() && unsafe { (*ifa.ifa_addr).sa_family } as i32 == libc::AF_INET {
-            let n = unsafe { CStr::from_ptr(ifa.ifa_name) }.to_string_lossy().into_owned();
-            if !out.contains(&n) {
-                out.push(n);
-            }
-        }
-        p = ifa.ifa_next;
-    }
-    unsafe { libc::freeifaddrs(head) };
-    out
+    !i.name.starts_with("utun") || i.has_ipv4
 }
 
 // ---------------------------------------------------------------- filesystems
@@ -393,6 +419,7 @@ impl Collector for MacCollector {
 
     fn collect(&mut self, b: &mut FrameBuilder<'_>) {
         let t0 = std::time::Instant::now();
+        let mut lap = Lap(t0);
 
         // CPU: tick deltas per core and overall.
         let ticks = per_core_ticks();
@@ -433,6 +460,7 @@ impl Collector for MacCollector {
         b.gauge("node.load.5m", &[], "1", la[1]);
         b.gauge("node.load.15m", &[], "1", la[2]);
 
+        lap.mark("cpu+load");
         // Memory.
         let vm = vm_stats();
         let pg = |f: fn(&libc::vm_statistics64) -> u64| vm.as_ref().map(|v| f(v) * self.page).map(|x| x as f64).unwrap_or(f64::NAN);
@@ -459,6 +487,7 @@ impl Collector for MacCollector {
         b.counter("node.swap.in_bytes_rate", &[], "bytes/s", vm.as_ref().map(|v| v.swapins * self.page));
         b.counter("node.swap.out_bytes_rate", &[], "bytes/s", vm.as_ref().map(|v| v.swapouts * self.page));
 
+        lap.mark("memory");
         // Filesystems.
         for fs in filesystems() {
             let l = [("mount", fs.mount.as_str())];
@@ -467,6 +496,7 @@ impl Collector for MacCollector {
             b.gauge("node.fs.avail_bytes", &l, "bytes", fs.avail as f64);
         }
 
+        lap.mark("filesystems");
         // Disk I/O (IOBlockStorageDriver Statistics).
         let mut disks: Vec<(String, [Option<u64>; 4])> = Vec::new();
         self.disks_seen |= for_each_service("IOBlockStorageDriver", "Statistics", |e, d| {
@@ -483,10 +513,10 @@ impl Collector for MacCollector {
             b.counter("node.disk.ops_rate", &l, "ops/s", s[2].zip(s[3]).map(|(r, w)| r + w));
         }
 
+        lap.mark("disks (IOKit)");
         // Network.
         if let Some(ifs) = interfaces() {
-            let v4 = ipv4_ifaces();
-            let mut ifs: Vec<_> = ifs.into_iter().filter(|i| keep_iface(i, &v4)).collect();
+            let mut ifs: Vec<_> = ifs.into_iter().filter(keep_iface).collect();
             ifs.sort_by(|a, b| a.name.cmp(&b.name));
             ifs.dedup_by(|a, b| a.name == b.name);
             for i in &ifs {
@@ -498,6 +528,7 @@ impl Collector for MacCollector {
             }
         }
 
+        lap.mark("network");
         // GPU (IOAccelerator PerformanceStatistics); Apple silicon has one.
         let mut gpu: Option<(f64, f64)> = None;
         self.gpu_seen |= for_each_service("IOAccelerator", "PerformanceStatistics", |_, d| {
@@ -512,6 +543,7 @@ impl Collector for MacCollector {
             b.gauge("node.gpu.memory_in_use_bytes", &[("kind", "unified")], "bytes", m);
         }
 
+        lap.mark("gpu (IOKit)");
         // Uptime and process count.
         let now_s = (b.frame.ts_ms / 1000) as u64;
         b.gauge("node.uptime_seconds", &[], "s", if self.boot > 0 { now_s.saturating_sub(self.boot) as f64 } else { f64::NAN });
@@ -519,6 +551,7 @@ impl Collector for MacCollector {
         let nproc = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
         b.gauge("node.process.count", &[], "1", if nproc > 0 { nproc as f64 } else { f64::NAN });
 
+        lap.mark("uptime+processes");
         self.me.push(b);
         self.me.tick_done(t0);
     }
