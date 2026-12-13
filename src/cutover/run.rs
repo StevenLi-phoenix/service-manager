@@ -857,7 +857,7 @@ impl Cut {
     fn apply(&mut self, spec: &ServiceSpec) -> Result<(), String> {
         let id = spec.id.as_str();
         if let Some(h) = &self.hub {
-            let body = json!({"services": [spec], "nodes": []});
+            let body = json!(spec);
             h.post("/v1/apply", &[], &body).map_err(|e| format!("hub apply: {e:?}"))?;
             self.note(id, format!("applied through the hub ({})", h.client.base.display()));
             return Ok(());

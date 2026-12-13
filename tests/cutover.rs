@@ -590,7 +590,7 @@ fn cutover_through_stub_hub() {
     assert_eq!(summary["ok"], true);
     assert_eq!(summary["state"]["mode"], "hub");
     let bodies = applied.lock().unwrap();
-    let ids: Vec<String> = bodies.iter().map(|b| b["services"][0]["id"].as_str().unwrap().to_string()).collect();
+    let ids: Vec<String> = bodies.iter().map(|b| b["id"].as_str().unwrap().to_string()).collect();
     // plan order first, the rest alphabetically
     assert_eq!(ids, vec!["asr", "bili-svc", "kaorou-daemon", "global-awareness"]);
     assert!(summary["state"]["silence_id"].is_string());
@@ -618,7 +618,7 @@ fn stub_hub(applied: Arc<Mutex<Vec<Value>>>, fl: PathBuf) -> (u16, std::thread::
                 .route(
                     "/v1/apply",
                     post(|State(s): State<S>, Json(body): Json<Value>| async move {
-                        for svc in body["services"].as_array().unwrap() {
+                        for svc in [&body] {
                             if svc["desired"] == "running" {
                                 let label = format!("app.lishuyu.service-manager.{}", svc["id"].as_str().unwrap());
                                 std::fs::write(s.fl.join(format!("job.{label}")), "5000\n").unwrap();

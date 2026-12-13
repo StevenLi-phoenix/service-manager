@@ -141,7 +141,7 @@ fn start_hub() -> (u16, S) {
                         if !record(&s, "POST", &uri, &h, body) {
                             return unauthorized();
                         }
-                        Json(json!({"changes": [{"kind": "service", "id": "demo", "change": "created", "revision": 1}]})).into_response()
+                        Json(json!({"kind": "service", "id": "demo", "node": "mini", "dry_run": true, "changed": true, "created": true, "revision": null, "diff": []})).into_response()
                     }),
                 )
                 .with_state(st);
@@ -320,8 +320,8 @@ fn apply_validates_locally_then_sends() {
     let g = hub.lock().unwrap();
     let r = g.reqs.iter().find(|r| r.1.starts_with("/v1/apply")).unwrap();
     assert_eq!(r.1, "/v1/apply?dry_run=1");
-    assert_eq!(r.4["services"][0]["id"], "demo");
-    assert_eq!(r.4["services"][0]["health"][0]["expect"], "200-399");
+    assert_eq!(r.4["id"], "demo");
+    assert_eq!(r.4["health"][0]["expect"], "200-399");
 }
 
 #[test]

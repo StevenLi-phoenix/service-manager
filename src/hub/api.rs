@@ -94,6 +94,7 @@ pub fn router(hub: H) -> Router {
         .route("/v1/specs", get(specs))
         .route("/v1/commands/{id}", get(command_one))
         .route("/v1/apply", post(apply))
+        .route("/v1/secrets/{id}", get(secret_check))
         .route("/v1/secrets/{id}/{name}", post(secret_set))
         .route("/v1/ingest/events", post(ingest))
         .route("/escalate", post(escalate))
@@ -1123,6 +1124,22 @@ async fn secret_set(State(h): State<H>, headers: HeaderMap, Path((id, name)): Pa
         run_command(&h2, &node, CommandBody::SecretSet { id: id.clone(), name, value_b64 }, Some(&id), &op, &by, true, wait).await
     })
     .await
+}
+
+/// `GET /v1/secrets/<id>`: names of the secrets present on the service's node (never values).
+async fn secret_check(State(h): State<H>, headers: HeaderMap, Path(id): Path<String>, Query(q): Q) -> R {
+    let a = authenticate(&h, &headers)?;
+    if !a.admin() {
+        return Err(deny("admin"));
+    }
+    let node = match q.get("node") {
+        Some(n) if valid_id(n) => n.clone(),
+        Some(_) => return Err(err(400, "bad node name")),
+        None => service_node(&h, &id)?,
+    };
+    let wait = wait_param(&q)?;
+    let o = run_command(&h, &node, CommandBody::SecretCheck { id: id.clone() }, Some(&id), &ulid(now_ms()), &a.name, false, wait).await?;
+    Ok(status_json(o.status, o.body))
 }
 
 // ---- ingest ----

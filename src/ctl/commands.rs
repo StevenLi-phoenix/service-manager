@@ -383,9 +383,10 @@ fn collect_files(p: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `POST /v1/apply` body.
-pub fn apply_body(d: &Decls) -> Value {
-    json!({"services": d.services, "nodes": d.nodes})
+/// `POST /v1/apply` bodies: the hub takes one declaration per request (node declarations first,
+/// so a service's node exists before the service is applied).
+pub fn apply_bodies(d: &Decls) -> Vec<Value> {
+    d.nodes.iter().map(|n| json!(n)).chain(d.services.iter().map(|s| json!(s))).collect()
 }
 
 fn apply(p: &mut lexopt::Parser) -> Result<(), CtlError> {
@@ -394,7 +395,12 @@ fn apply(p: &mut lexopt::Parser) -> Result<(), CtlError> {
     let path = a.val("file").ok_or_else(|| CtlError::Usage("apply needs -f <file or directory>".into()))?;
     let d = load_decls(Path::new(path)).map_err(|e| CtlError::failed(format!("invalid declaration: {e}"), "fix the file and run apply again; nothing was sent"))?;
     let q: Vec<(&str, String)> = if a.flag("dry-run") { vec![("dry_run", "1".into())] } else { Vec::new() };
-    let v = Hub::connect(&a)?.post("/v1/apply", &q, &apply_body(&d))?;
+    let hub = Hub::connect(&a)?;
+    let mut changes = Vec::new();
+    for body in apply_bodies(&d) {
+        changes.push(hub.post("/v1/apply", &q, &body)?);
+    }
+    let v = json!({ "changes": changes });
     if a.json() {
         print_json(&v, true);
     } else {
@@ -411,7 +417,14 @@ fn apply(p: &mut lexopt::Parser) -> Result<(), CtlError> {
         } else {
             let mut t = Table::new(&["kind", "id", "change", "revision"]);
             for c in &changes {
-                t.row(vec![field(c, &["kind"]), field(c, &["id", "node"]), field(c, &["change", "action", "status"]), field(c, &["revision"])]);
+                let change = if c["created"] == true {
+                    "created"
+                } else if c["changed"] == true {
+                    "changed"
+                } else {
+                    "unchanged"
+                };
+                t.row(vec![field(c, &["kind"]), field(c, &["id", "node"]), change.to_string(), field(c, &["revision", "current_revision"])]);
             }
             t.print();
         }
