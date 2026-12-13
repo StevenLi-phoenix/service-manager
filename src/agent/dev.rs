@@ -19,6 +19,7 @@ service-manager dev <command>
                                 Run the node collector N times (default 30, every 10000 ms) and
                                 print per-tick CPU time, wall time and RSS percentiles as JSON;
                                 --print also prints the last frame and the capability list
+    docker <sub> ...            Docker events / reconcile / cgroup experiments (`dev docker` for help)
 ";
 
 pub fn main(p: &mut lexopt::Parser) -> Result<i32, lexopt::Error> {
@@ -89,6 +90,7 @@ pub fn main(p: &mut lexopt::Parser) -> Result<i32, lexopt::Error> {
                 Err(e) => Err(format!("sim-storage: {e}").into()),
             }
         }
+        "docker" => crate::runtime::dev::main(p),
         "time-read" => {
             // Average cost of reading each file (procfs generation is per-kernel).
             while let Some(a) = p.next()? {

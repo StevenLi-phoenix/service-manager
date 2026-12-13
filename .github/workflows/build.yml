@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, phase0-docker]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -99,3 +99,25 @@ jobs:
         with:
           name: service-manager-dist
           path: dist/
+
+  # Phase 0 experiment 4 (Docker): events, 256-event buffer, reconcile, cgroup v2 reading.
+  docker-exp:
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/phase0-docker'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: run scenarios
+        run: SERVICE_MANAGER_LOG=info scripts/phase0/docker-exp.sh target/release/service-manager results
+      - name: summary
+        if: always()
+        run: |
+          set -euo pipefail
+          { echo '### phase0 docker'; echo '```json'; cat results/*-summary.json results/d-footprint.json results/c-stats.jsonl 2>/dev/null || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase0-docker
+          path: results/
