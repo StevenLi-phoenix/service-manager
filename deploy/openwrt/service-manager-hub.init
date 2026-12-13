@@ -12,8 +12,8 @@ BIN=/usr/bin/service-manager
 DATA_DIR=/mnt/mmcblk2p4/service-manager/hub
 PORT=8790
 TAILNET_IP=100.114.202.12
-# Rehearsal: alerts are only written to the local log. At cutover switch to "dsh,notify".
-SINKS=log
+# Alerts go to DSH (primary) and notify (fallback); every outbound event is also logged locally.
+SINKS=dsh,notify,log
 
 start_service() {
 	if ! grep -q ' /mnt/mmcblk2p4 ' /proc/mounts; then
