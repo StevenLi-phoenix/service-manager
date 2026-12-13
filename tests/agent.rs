@@ -1,0 +1,229 @@
+//! `service-manager agent` against a fake hub.
+//!
+//! - `refuses_loose_token`: the token file must be 0600 and ours.
+//! - `commands_against_fake_hub` (macOS): apply writes launch.json / secrets / plist correctly,
+//!   secret check, logs tail+grep, processes, expired and rejected commands, pushes with frames,
+//!   columns and a snapshot. launchctl is replaced by /usr/bin/true, so nothing is loaded.
+//! - `launchd_end_to_end` (macOS, #[ignore]): a real LaunchAgent with a temporary
+//!   `app.lishuyu.service-manager.p1test.<rand>` label: start, restart, stop, remove.
+//!   Run with `cargo test --test agent -- --ignored`.
+
+mod agent_util;
+
+use std::time::Duration;
+
+use agent_util::*;
+use base64::Engine;
+use serde_json::json;
+
+#[test]
+fn refuses_loose_token() {
+    let hub = FakeHub::start();
+    let a = Agent::prepare("loosetoken", &hub.url, "");
+    let tok = a.state().join("token");
+    std::fs::set_permissions(&tok, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    let out = a.cmd().output().unwrap();
+    assert_eq!(out.status.code(), Some(78), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("0600"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn commands_against_fake_hub() {
+    let hub = FakeHub::start();
+    let mut a = Agent::prepare("cmds", &hub.url, "launchctl = \"/usr/bin/true\"\nbin = \"/opt/sm/service-manager\"\n");
+    // Log files the Logs command will read.
+    let logs = a.dir.join("logs/websvc");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(logs.join("stdout.log"), "boot\nERR one\nfine\nERR two\nlast\n").unwrap();
+    std::fs::write(logs.join("stderr.log"), "e1\n").unwrap();
+    a.spawn();
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode("s3cret");
+    hub.command(1, json!({"kind": "secret_set", "id": "websvc", "name": "API_TOKEN", "value_b64": b64}));
+    let spec = json!({
+        "id": "websvc", "node": "test", "runtime": "launchd", "desired": "stopped",
+        "exec": {"argv": ["/bin/sh", "-c", "sleep 30"], "workdir": "/tmp", "env": {"PATH": "/usr/bin:/bin", "MODE": "x"}, "secrets": ["API_TOKEN", "OTHER"]},
+        "launchd": {"restart": "on-failure", "throttle_s": 5, "stop_timeout_s": 33, "process_type": "Standard"},
+        "stop": {"pre": ["/usr/bin/true"]},
+    });
+    hub.command(2, json!({"kind": "apply_service", "spec": spec, "revision": 4}));
+    let r1 = hub.result(1, Duration::from_secs(10));
+    assert_eq!(r1["status"], "ok", "{r1}");
+    assert!(!r1.to_string().contains("s3cret"), "secret value echoed: {r1}");
+    let r2 = hub.result(2, Duration::from_secs(10));
+    assert_eq!(r2["status"], "ok", "{r2}");
+    assert_eq!(r2["output"]["result"]["missing_secrets"], json!(["OTHER"]));
+
+    // Files: launch.json 0600 with the declared fields, secrets 0600 in a 0700 dir, plist.
+    let st = a.state();
+    let lj = st.join("services/websvc/launch.json");
+    assert_eq!(mode(&lj), 0o600);
+    assert_eq!(mode(&st.join("services/websvc")), 0o700);
+    let l: serde_json::Value = serde_json::from_slice(&std::fs::read(&lj).unwrap()).unwrap();
+    assert_eq!(l, json!({"version": 1, "argv": ["/bin/sh", "-c", "sleep 30"], "workdir": "/tmp", "env": {"MODE": "x", "PATH": "/usr/bin:/bin"}, "secrets": ["API_TOKEN", "OTHER"], "stop_timeout_s": 33}));
+    let sec = st.join("secrets/websvc/API_TOKEN");
+    assert_eq!(std::fs::read_to_string(&sec).unwrap(), "s3cret");
+    assert_eq!(mode(&sec), 0o600);
+    assert_eq!(mode(&st.join("secrets/websvc")), 0o700);
+    assert_eq!(mode(&st.join("secrets")), 0o700);
+    let plist = std::fs::read_to_string(a.dir.join("LaunchAgents/app.lishuyu.service-manager.websvc.plist")).unwrap();
+    assert!(plist.contains("<string>/opt/sm/service-manager</string>\n\t\t<string>launch</string>\n\t\t<string>websvc</string>"), "{plist}");
+    assert!(plist.contains("<key>SuccessfulExit</key>\n\t\t<false/>"), "{plist}");
+    assert!(plist.contains("<key>ExitTimeOut</key>\n\t<integer>33</integer>"), "{plist}");
+    assert!(plist.contains("<key>ThrottleInterval</key>\n\t<integer>5</integer>"), "{plist}");
+    assert!(plist.contains(&format!("<key>SERVICE_MANAGER_STATE_DIR</key>\n\t\t<string>{}</string>", st.display())), "{plist}");
+    assert!(plist.contains(&format!("{}/stderr.log", logs.display())), "{plist}");
+    assert!(st.join("services/websvc/spec.json").exists(), "declaration cached");
+    assert!(!plist.contains("s3cret") && !std::fs::read_to_string(&lj).unwrap().contains("s3cret"));
+
+    // Applying the same declaration again changes nothing.
+    hub.command(3, json!({"kind": "apply_service", "spec": spec, "revision": 4}));
+    let r3 = hub.result(3, Duration::from_secs(10));
+    assert_eq!(r3["output"]["result"]["plist_changed"], false, "{r3}");
+    assert_eq!(r3["output"]["result"]["launch_json_changed"], false, "{r3}");
+
+    hub.command(4, json!({"kind": "secret_check", "id": "websvc"}));
+    let r4 = hub.result(4, Duration::from_secs(10));
+    assert_eq!(r4["output"]["present"], json!(["API_TOKEN"]), "{r4}");
+    assert_eq!(r4["output"]["missing"], json!(["OTHER"]), "{r4}");
+    assert!(!r4.to_string().contains("s3cret"));
+
+    hub.command(5, json!({"kind": "logs", "id": "websvc", "tail": 1, "since_ms": null, "grep": "ERR", "max_bytes": 4096}));
+    let r5 = hub.result(5, Duration::from_secs(10));
+    assert_eq!(r5["output"]["streams"]["stdout"], json!(["ERR two"]), "{r5}");
+    hub.command(6, json!({"kind": "logs", "id": "websvc", "tail": 3, "since_ms": null, "grep": null, "max_bytes": 4096}));
+    let r6 = hub.result(6, Duration::from_secs(10));
+    assert_eq!(r6["output"]["streams"]["stdout"], json!(["fine", "ERR two", "last"]), "{r6}");
+    assert_eq!(r6["output"]["streams"]["stderr"], json!(["e1"]), "{r6}");
+
+    hub.command(7, json!({"kind": "start", "id": "websvc", "expires_at_ms": now_ms() - 1000}));
+    assert_eq!(hub.result(7, Duration::from_secs(10))["status"], "expired");
+
+    let mut other = spec.clone();
+    other["node"] = json!("elsewhere");
+    hub.command(8, json!({"kind": "apply_service", "spec": other, "revision": 5}));
+    assert_eq!(hub.result(8, Duration::from_secs(10))["status"], "rejected");
+
+    hub.command(9, json!({"kind": "processes", "sort": "memory", "limit": 3}));
+    let r9 = hub.result(9, Duration::from_secs(10));
+    assert_eq!(r9["output"]["processes"].as_array().unwrap().len(), 3, "{r9}");
+
+    hub.command(10, json!({"kind": "stop", "id": "websvc"}));
+    assert_eq!(hub.result(10, Duration::from_secs(10))["status"], "ok");
+    let mut refusing = spec.clone();
+    refusing["stop"] = json!({"pre": ["/bin/sh", "-c", "echo busy: 2 jobs; exit 3"]});
+    hub.command(11, json!({"kind": "apply_service", "spec": refusing, "revision": 6}));
+    hub.result(11, Duration::from_secs(10));
+    hub.command(12, json!({"kind": "restart", "id": "websvc"}));
+    let r12 = hub.result(12, Duration::from_secs(10));
+    assert_eq!(r12["status"], "rejected", "{r12}");
+    assert!(r12["message"].as_str().unwrap().contains("busy: 2 jobs"), "{r12}");
+
+    // Pushes: authenticated hello, frames with columns on the first frame, snapshot.
+    hub.wait_pushes(3, Duration::from_secs(10));
+    {
+        let g = hub.st.lock().unwrap();
+        assert_eq!(g.auth[0], "Bearer test-token");
+        assert_eq!(g.hellos[0]["node"], "test");
+        assert!(g.hellos[0]["capabilities"].as_array().is_some());
+        let with_frames: Vec<&serde_json::Value> = g.pushes.iter().filter(|p| !p["frames"].as_array().unwrap().is_empty()).collect();
+        assert!(with_frames[0]["frames"][0]["columns"].is_array(), "first frame after hello carries columns");
+        let batches: Vec<u64> = g.pushes.iter().map(|p| p["batch"].as_u64().unwrap()).collect();
+        assert!(batches.windows(2).all(|w| w[0] < w[1]), "batch numbers increase: {batches:?}");
+        let last = g.pushes.iter().rev().find(|p| p["snapshot"].is_object()).unwrap();
+        let svc = &last["snapshot"]["services"][0];
+        assert_eq!(svc["id"], "websvc");
+        assert_eq!(svc["desired"], "stopped");
+        assert_eq!(svc["spec_revision"], 6);
+    }
+    // Restart of the agent: numbering continues and the cached declaration is still managed.
+    let before = hub.st.lock().unwrap().pushes.iter().map(|p| p["batch"].as_u64().unwrap()).max().unwrap();
+    let st = a.stop().unwrap();
+    assert!(st.success(), "agent exit: {st:?}\n{}", a.log());
+    let n = hub.st.lock().unwrap().pushes.len();
+    a.spawn();
+    hub.wait_pushes(n + 2, Duration::from_secs(10));
+    let after = hub.st.lock().unwrap().pushes[n]["batch"].as_u64().unwrap();
+    assert!(after > before, "batch {after} after restart must exceed {before}");
+    assert!(a.log().contains("cached declarations: websvc"), "{}", a.log());
+    let g = hub.st.lock().unwrap();
+    assert!(g.pushes[n..].iter().any(|p| p["snapshot"]["services"][0]["id"] == "websvc"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "loads a real LaunchAgent in gui/<uid>; run with --ignored"]
+fn launchd_end_to_end() {
+    let mut rnd = [0u8; 3];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut rnd)).unwrap();
+    let id = format!("t{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let prefix = "app.lishuyu.service-manager.p1test";
+    let label = format!("{prefix}.{id}");
+    let hub = FakeHub::start();
+    let mut a = Agent::prepare(&format!("e2e-{id}"), &hub.url, &format!("label_prefix = \"{prefix}\"\nbin = \"{BIN}\"\n"));
+    struct Cleanup(String, std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let uid = unsafe { libc::getuid() };
+            let _ = std::process::Command::new("/bin/launchctl").args(["bootout", &format!("gui/{uid}/{}", self.0)]).output();
+            let _ = std::fs::remove_file(&self.1);
+        }
+    }
+    let plist = a.dir.join(format!("LaunchAgents/{label}.plist"));
+    let _cleanup = Cleanup(label.clone(), plist.clone());
+    a.spawn();
+
+    let spec = json!({
+        "id": id, "node": "test", "runtime": "launchd",
+        "exec": {"argv": ["/bin/sh", "-c", "echo started; sleep 30"], "env": {"PATH": "/usr/bin:/bin"}},
+        "launchd": {"restart": "always", "throttle_s": 1, "stop_timeout_s": 5, "process_type": "Standard"},
+        "logs": {"gate": false},
+    });
+    hub.command(1, json!({"kind": "apply_service", "spec": spec, "revision": 1}));
+    let r = hub.result(1, Duration::from_secs(20));
+    assert_eq!(r["status"], "ok", "{r}\n{}", a.log());
+    assert_eq!(r["output"]["result"]["action"], "bootstrapped", "{r}");
+    let started = hub.wait_event("service.started", &id, Duration::from_secs(20));
+    let pid1 = started["data"]["pid"].as_i64().unwrap();
+    eprintln!("started pid {pid1}");
+
+    hub.command(2, json!({"kind": "restart", "id": id}));
+    let r = hub.result(2, Duration::from_secs(30));
+    assert_eq!(r["status"], "ok", "{r}\n{}", a.log());
+    let restarted = hub.wait_event("service.restarted", &id, Duration::from_secs(20));
+    assert_eq!(restarted["data"]["cause"], "requested");
+    let pid2 = restarted["data"]["pid"].as_i64().unwrap();
+    assert_ne!(pid1, pid2);
+    assert!(hub.events().iter().all(|e| e["type"] != "service.crashed"), "a requested restart is not a crash");
+
+    // An unexpected exit: KeepAlive relaunches it, the agent reports crashed + restarted.
+    unsafe { libc::kill(pid2 as i32, libc::SIGKILL) };
+    let crashed = hub.wait_event("service.crashed", &id, Duration::from_secs(20));
+    assert_eq!(crashed["data"]["signal"], 9);
+    let t0 = std::time::Instant::now();
+    loop {
+        let n = hub.events().iter().filter(|e| e["type"] == "service.restarted" && e["service"] == id.as_str()).count();
+        if n >= 2 {
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "no keepalive restart after the crash\n{}", a.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    hub.command(3, json!({"kind": "stop", "id": id}));
+    let r = hub.result(3, Duration::from_secs(30));
+    assert_eq!(r["status"], "ok", "{r}\n{}", a.log());
+    hub.wait_event("service.stopped", &id, Duration::from_secs(20));
+    let uid = unsafe { libc::getuid() };
+    let print = std::process::Command::new("/bin/launchctl").args(["print", &format!("gui/{uid}/{label}")]).output().unwrap();
+    assert!(!print.status.success(), "job still loaded after stop");
+
+    hub.command(4, json!({"kind": "remove_service", "id": id}));
+    let r = hub.result(4, Duration::from_secs(30));
+    assert_eq!(r["status"], "ok", "{r}\n{}", a.log());
+    assert!(!plist.exists(), "plist deleted on remove");
+    let log = std::fs::read_to_string(a.dir.join(format!("logs/{id}/stdout.log"))).unwrap_or_default();
+    assert!(log.contains("started"), "service stdout reached its log file: {log:?}");
+    eprintln!("events: {:?}", hub.events().iter().filter(|e| e["service"] == id.as_str()).map(|e| e["type"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>());
+}
