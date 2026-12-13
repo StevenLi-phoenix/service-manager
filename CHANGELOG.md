@@ -10,6 +10,7 @@
 ### Fixed
 
 - `ams watch journal` polls the complete AMS status once and safely skips health-list IDs absent from the current service set, instead of treating a retired service as a status-query failure. Real status command failures remain reported.
+- 承接上一条：被跳过的目标不再走"查询失败"的报道路径。`check_service` 收到 `(None, None)` 直接返回、不建状态，`health_loop` 也跳过它，所以已退役的 ID 现在完全不出现在告警闸门的输出里（原来会印 `[服务查询失败] <id> ams ctl status 出错: None`，并每 30 分钟重复一次）；同一个未知 ID 每个进程只记一行 info。
 
 ### Added
 

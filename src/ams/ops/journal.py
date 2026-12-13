@@ -311,7 +311,13 @@ class JournalWatcher:
     def check_service(
         self, service: str, status: dict[str, Any] | None, error: str | None = None
     ) -> None:
-        """One poll of ``ams ctl status <service>``: report down and restarts, not steady state."""
+        """One poll of ``ams ctl status <service>``: report down and restarts, not steady state.
+
+        ``(None, None)`` means the control plane has no such service — a health list outliving a
+        removed declaration — so there is nothing to report and no state worth keeping for it.
+        """
+        if status is None and error is None:
+            return
         st = self._health.setdefault(service, {"down_since": None, "last_emit": 0.0, "seen": False})
         now = self.clock()
         if status is None:
@@ -373,6 +379,9 @@ def tail_loop(w: JournalWatcher, journal: Path, stop: Callable[[], bool] = lambd
             log.exception("journal read failed")
 
 
+_retired_logged: set[str] = set()
+
+
 def ctl_status(service: str, state_dir: Path) -> tuple[dict[str, Any] | None, str | None]:
     env = dict(os.environ, AMS_STATE_DIR=str(state_dir))
     try:
@@ -389,7 +398,9 @@ def ctl_status(service: str, state_dir: Path) -> tuple[dict[str, Any] | None, st
         # A health list can outlive a removed service declaration. That is a stale
         # observation target, not a failed AMS query: do not emit a false outage.
         if service not in services:
-            log.info("health poll skipped retired or unknown service %s", service)
+            if service not in _retired_logged:
+                _retired_logged.add(service)
+                log.info("health poll skipped retired or unknown service %s", service)
             return None, None
         return services[service], None
     except Exception as e:  # an actual query failure is still a report, not a crash
@@ -403,6 +414,8 @@ def health_loop(
         time.sleep(interval_s)
         for sid in services:
             st, err = ctl_status(sid, state_dir)
+            if st is None and err is None:  # retired or unknown target: nothing to report
+                continue
             with w.lock:
                 w.check_service(sid, st, err)
 

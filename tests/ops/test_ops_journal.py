@@ -247,6 +247,46 @@ def test_ctl_status_reports_a_real_query_error(monkeypatch, tmp_path):
     assert status is None and error == "ams ctl status failed: control socket failed"
 
 
+def test_a_retired_health_target_is_silent_not_a_failed_query(tmp_path):
+    out = []
+    now = [10_000.0]
+    w = JournalWatcher(parse_rules({}), tmp_path / "s.json", out.append, lambda: now[0])
+    w.check_service("disk-watch", None, None)
+    now[0] += 2 * 3600  # past the repeat allowance: still nothing to say
+    w.check_service("disk-watch", None, None)
+    assert out == []
+    w.check_service("intake", None, "ams ctl status failed: control socket failed")
+    assert out == [
+        "[服务查询失败] intake ams ctl status 出错: ams ctl status failed: control socket failed"
+    ]
+
+
+def test_health_loop_passes_retired_targets_by(monkeypatch, tmp_path):
+    import ams.ops.journal as journal
+
+    out, polled, ticks = [], [], []
+
+    def ctl_status(service, state_dir):
+        polled.append(service)
+        if service == "disk-watch":
+            return None, None
+        return {"status": "running", "healthy": True, "uptime_s": 9999}, None
+
+    def sleep(seconds):
+        ticks.append(seconds)
+        if len(ticks) > 1:
+            raise StopIteration
+
+    monkeypatch.setattr(journal, "ctl_status", ctl_status)
+    monkeypatch.setattr(journal.time, "sleep", sleep)
+    w = journal.JournalWatcher(
+        journal.parse_rules({}), tmp_path / "s.json", out.append, lambda: 1.0
+    )
+    with pytest.raises(StopIteration):
+        journal.health_loop(w, ("disk-watch", "intake"), tmp_path, 5)
+    assert polled[:2] == ["disk-watch", "intake"] and out == []
+
+
 def test_health_poll_reports_down_and_restart_and_is_quiet_when_steady(tmp_path):
     out = []
     now = [10_000.0]
