@@ -163,7 +163,7 @@ Rust 约 9–10k 行（测试另计）：macOS 采集 ~1k、Linux/OpenWrt 采集
 需要用户本人或拍板的：
 
 1. **在 mini 上给 `~/srv/bin/service-manager` 授 FDA**（Phase 0 实验 2，系统设置 → 隐私与安全性 → 完全磁盘访问 → **+**，需要用户本人，可经屏幕共享）。这就是生产用的那一次授权。
-2. **tailnet ACL**：加一条放行 mini、server、phm（及以后的节点）→ openwrt 的 hub 端口。现在 mini、server 到 openwrt 只通 22（实测 80 不通，phm 通）。手边没有 Tailscale API 凭据，需要用户在管理后台改，或给一个只能改 ACL 的 API key。Phase 1 上线前完成。
+2. **tailnet ACL**：加一条放行 mini、server、phm（及以后的节点）→ openwrt 的 hub 端口。现在 mini、server 到 openwrt 只通 22（实测 80 不通，phm 通）。用 `~/.env` 的 `TAILSCALE_API_KEY`（全权限 API access token，90 天过期，到期轮换）经 Tailscale API 改 policy file。Phase 1 上线前完成。
 3. **phm 怎么用**：默认先只做信息源，由用户届时决定是否托管。
 4. **停掉 mini 上的 colima**：napcat 两个容器 5 周前已退出（server 上有 `.retired-qq-20261205/`，推断 QQ 接入已退役），VM 空转约 0.25 GB，随时可 `colima start` 恢复。默认：切换时一并停掉并禁用其 LaunchAgent。
 5. **mini 断电后自动开机**：`sudo pmset -a autorestart 1`，需要用户本人 sudo 一次。现在是 0，断电恢复后 mini 不会自己开机。
