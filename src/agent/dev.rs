@@ -10,6 +10,10 @@ service-manager dev <command>
     wait-exit <pid>...          Block until each pid exits (kqueue NOTE_EXIT on macOS, pidfd on Linux);
                                 prints one JSON line per exit with the wall-clock time
     footprint <pid>...          Print memory footprint (macOS phys_footprint / Linux RSS) per pid
+    collect [--ticks N] [--interval-ms MS] [--print]
+                                Run the node collector N times (default 30, every 10000 ms) and
+                                print per-tick CPU time, wall time and RSS percentiles as JSON;
+                                --print also prints the last frame and the capability list
 ";
 
 pub fn main(p: &mut lexopt::Parser) -> Result<i32, lexopt::Error> {
@@ -29,6 +33,19 @@ pub fn main(p: &mut lexopt::Parser) -> Result<i32, lexopt::Error> {
             for pid in pids(p)? {
                 println!("{}", serde_json::json!({"pid": pid, "bytes": footprint(pid)}));
             }
+            Ok(0)
+        }
+        "collect" => {
+            let (mut ticks, mut interval_ms, mut print) = (30usize, 10_000u64, false);
+            while let Some(a) = p.next()? {
+                match a {
+                    Long("ticks") => ticks = p.value()?.parse()?,
+                    Long("interval-ms") => interval_ms = p.value()?.parse()?,
+                    Long("print") => print = true,
+                    other => return Err(other.unexpected()),
+                }
+            }
+            bench_collect(ticks.max(1), interval_ms, print);
             Ok(0)
         }
         other => Err(format!("unknown dev command {other:?}").into()),
@@ -146,4 +163,54 @@ fn wait_exit(pids: &[i32]) -> Result<i32, lexopt::Error> {
         }
     }
     Ok(0)
+}
+
+/// Phase 0 experiment 3: cost of one collection tick on this node.
+fn bench_collect(ticks: usize, interval_ms: u64, print: bool) {
+    use crate::collect::{collect_once, node_collector, Rates};
+    use crate::util::{self_cpu_us, self_mem_bytes};
+    let rss_start = self_mem_bytes();
+    let mut c = node_collector();
+    let mut rates = Rates::default();
+    let (mut cpu, mut wall) = (Vec::with_capacity(ticks), Vec::with_capacity(ticks));
+    let mut last = None;
+    for i in 0..ticks {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(interval_ms));
+        }
+        let c0 = self_cpu_us();
+        let t0 = std::time::Instant::now();
+        let f = collect_once(c.as_mut(), &mut rates);
+        wall.push(t0.elapsed().as_micros() as u64);
+        cpu.push(self_cpu_us() - c0);
+        last = Some(f);
+    }
+    let f = last.unwrap_or_default();
+    let nan = f.values.iter().filter(|v| v.is_nan()).count();
+    let pct = |v: &mut Vec<u64>, q: f64| {
+        v.sort_unstable();
+        v[((v.len() - 1) as f64 * q).round() as usize]
+    };
+    let summary = serde_json::json!({
+        "target": crate::cli::target(),
+        "ticks": ticks,
+        "interval_ms": interval_ms,
+        "series": f.columns.len(),
+        "nan_in_last_frame": nan,
+        "dropped": f.dropped,
+        "tick_cpu_us": {"p50": pct(&mut cpu, 0.5), "p99": pct(&mut cpu, 0.99), "max": pct(&mut cpu, 1.0)},
+        "tick_wall_us": {"p50": pct(&mut wall, 0.5), "p99": pct(&mut wall, 0.99), "max": pct(&mut wall, 1.0)},
+        "rss_bytes": {"start": rss_start, "end": self_mem_bytes()},
+        "cpu_share_at_10s": pct(&mut cpu, 0.5) as f64 / 10_000_000.0,
+    });
+    if print {
+        let cols: Vec<serde_json::Value> = f
+            .columns
+            .iter()
+            .zip(&f.values)
+            .map(|(c, v)| serde_json::json!({"series": c.key(), "unit": c.unit, "kind": c.kind, "value": if v.is_nan() { serde_json::Value::Null } else { serde_json::json!(v) }}))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"frame": cols, "capabilities": c.capabilities()})).unwrap_or_default());
+    }
+    println!("{}", serde_json::to_string_pretty(&summary).unwrap_or_default());
 }
