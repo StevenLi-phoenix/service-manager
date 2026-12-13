@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- 2026-12-12 23:53 — `service-manager hub`: agent protocol (hello, push with frame/event dedup and `need_schema`, command long-poll, results), event store with long-poll, SSE resume and 410 past retention, node online/offline/clock-skew/reboot events, group-committed frames with late-frame rollup rebuild.
+- 2026-12-12 23:53 — hub query and operate API: state, nodes, services, sources, specs, metrics query/catalog, alerts, silences, acks; start/stop/restart, logs, processes, apply (with dry-run diff), delete, secrets (never stored), external ingest and AMS-compatible `/escalate`, all writes honouring `Idempotency-Key`.
+- 2026-12-12 23:53 — `service-manager hub token create|list|revoke` with scoped bearer tokens stored as SHA-256; hourly retention (events 30 d / 200 000 rows, frames 7 d / 90 d / 2 y).
 - 2026-12-12 23:06 — Rust crate and CI: tests on macOS and Linux, four release targets with a 6 MiB budget check and `SHA256SUMS`.
 - 2026-12-12 23:06 — `service-manager launch <id>`: clean environment and secrets from 0600 files, child spawned in the same process group, signals forwarded, the child's exit status or signal re-raised.
 - 2026-12-12 23:06 — `launch` enforces the stop timeout on the whole process group and kills a previous run's leftovers before starting; launchd SIGKILLs only the main process.
@@ -23,6 +26,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- 2026-12-12 23:53 — Frame columns without labels deserialize again (`Series.labels` defaults to empty).
 - 2026-12-12 23:20 — Stopping a container no longer reports a false `healthy→unhealthy` health change.
 - 2026-12-12 23:20 — macOS interface metrics read names and IPv4 presence from one routing-socket dump (7.5 ms → under 1 ms per sample on mini).
 

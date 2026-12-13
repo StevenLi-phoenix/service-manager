@@ -42,6 +42,16 @@ codesign --force --sign <Developer ID Application 证书的 SHA-1> \
 
 安装路径固定为 `~/srv/bin/service-manager`，升级时同目录写临时文件再 `mv` 原子替换。
 
+## hub
+
+```sh
+service-manager hub [--listen ADDR:PORT …] [--data DIR] [--sinks log|dsh,notify,log] [--rules FILE]
+service-manager hub token create --scope admin --name owner     # 只打印一次 token，hub.db 只存 SHA-256
+service-manager hub token list | revoke <id|name>
+```
+
+默认监听 `127.0.0.1:8790` 加本机 tailnet IPv4（`tailscale ip -4` 取不到就只听回环）；数据目录在 `/mnt/llmgw-data/service-manager/hub` 存在时用它，否则 `<state>/hub`（`hub.db` 存事件、声明、token、命令、幂等键、节点；`frames.db` 存指标帧）。指标帧每 30 s 合并提交一次，事件在回应推送之前提交。权限范围：`admin`、`read`、`events`、`logs`、`processes`、`operate[:id,…]`、`deploy[:id,…]`、`ingest:<来源>`（`ingest:warn` 用于兼容 AMS `warn` 的 `POST /escalate`）、`node:<名字>`（agent）。端点见 [architecture.md §4、§10](./docs/architecture.md)。
+
 ## 开发用命令
 
 `service-manager dev …` 是 Phase 0 实验用的命令，只读或只写到参数给出的路径：
