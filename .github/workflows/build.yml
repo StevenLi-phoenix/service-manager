@@ -67,6 +67,7 @@ jobs:
           set -euo pipefail
           f=dist/service-manager-${{ matrix.target }}
           size=$(wc -c < "$f" | tr -d ' ')
+          echo "${{ matrix.target }}: $size bytes"
           echo "| ${{ matrix.target }} | $size bytes | $(awk "BEGIN{printf \"%.2f\", $size/1048576}") MiB |" >> "$GITHUB_STEP_SUMMARY"
           file "$f"
           if [ "$size" -gt "$MAX_BINARY_BYTES" ]; then echo "::error::$f is $size bytes, budget $MAX_BINARY_BYTES"; exit 1; fi

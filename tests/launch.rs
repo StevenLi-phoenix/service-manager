@@ -188,3 +188,65 @@ unsafe extern "C" {
     #[link_name = "kill"]
     fn libc_kill(pid: i32, sig: i32) -> i32;
 }
+
+fn wait_exit(child: &mut std::process::Child, secs: u64) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            return st;
+        }
+        assert!(Instant::now() < deadline, "process did not exit in {secs} s");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn alive(pid: i32) -> bool {
+    unsafe { libc_kill(pid, 0) == 0 }
+}
+
+/// A child that ignores SIGTERM is SIGKILLed by launch at stop_timeout_s - 1.
+#[test]
+fn stop_timeout_kills_term_ignoring_child() {
+    let s = State::new("stoptimeout");
+    let mut spec = sh("trap '' TERM; echo ready; while :; do sleep 0.05; done");
+    spec["stop_timeout_s"] = serde_json::json!(2);
+    s.service("st", spec);
+    let mut child = s.cmd(&["launch", "st"]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut buf = [0u8; 6];
+    std::io::Read::read_exact(&mut out, &mut buf).unwrap();
+    let t0 = Instant::now();
+    unsafe { libc_kill(child.id() as i32, 15) };
+    let st = wait_exit(&mut child, 6);
+    let took = t0.elapsed();
+    assert_eq!(st.signal(), Some(9), "{st:?}");
+    assert!(took >= Duration::from_millis(900) && took < Duration::from_secs(3), "{took:?}");
+}
+
+/// After launch is SIGKILLed, the next start kills the orphaned child of the previous run.
+#[test]
+fn next_start_reaps_orphans_of_previous_run() {
+    let s = State::new("reap");
+    s.service("r", sh("trap '' TERM; echo $$; while :; do sleep 0.05; done"));
+    let mut first = s.cmd(&["launch", "r"]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(first.stdout.take().unwrap()), &mut line).unwrap();
+    let orphan: i32 = line.trim().parse().unwrap();
+    // Wait until run.json exists, then SIGKILL the first launch.
+    let rec = s.dir.join("services/r/run.json");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !rec.exists() {
+        assert!(Instant::now() < deadline, "run.json not written");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    unsafe { libc_kill(first.id() as i32, 9) };
+    first.wait().unwrap();
+    assert!(alive(orphan), "orphan should survive its parent's SIGKILL");
+    // A new start for a short-lived command: it must reap the orphan first.
+    s.service("r", sh("exit 0"));
+    let out = s.cmd(&["launch", "r"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("previous run left pids"));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!alive(orphan), "orphan {orphan} still alive");
+}

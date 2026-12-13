@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::util::{self, ERROR, INFO};
+use crate::util::{self, ERROR, INFO, WARN};
 use crate::{log, paths};
 
 /// Exit status when the configuration is unusable (sysexits EX_CONFIG).
@@ -52,6 +52,25 @@ pub struct LaunchSpec {
     /// Secret names; each is read from `secrets/<id>/<NAME>` and exported as `NAME`.
     #[serde(default)]
     pub secrets: Vec<String>,
+    /// Same value as the plist's `ExitTimeOut` (launchd's default is 20 s). After a stop
+    /// signal, `launch` SIGKILLs whatever is left of the process group 1 s before launchd
+    /// would SIGKILL `launch` itself: launchd only kills the main pid, so a child that
+    /// ignores SIGTERM would otherwise survive as an orphan (Phase 0 experiment 1).
+    #[serde(default)]
+    pub stop_timeout_s: Option<u32>,
+}
+
+/// Default stop timeout, matching launchd's default `ExitTimeOut`.
+pub const DEFAULT_STOP_TIMEOUT_S: u32 = 20;
+
+/// `services/<id>/run.json`: who ran last, so the next start can find leftovers.
+#[derive(Debug, Serialize, Deserialize)]
+struct RunRecord {
+    version: u32,
+    launch_pid: i32,
+    launch_start: u64,
+    child_pid: i32,
+    child_start: u64,
 }
 
 /// What `--print` shows. Names only: no env or secret values.
@@ -122,6 +141,15 @@ fn run(id: &str, print: bool) -> Result<i32, Error> {
         return Err(config_err(format!("missing secrets: {}", missing.join(", "))));
     }
 
+    // Be the leader of our own process group (launchd already makes jobs session
+    // leaders). Group cleanup below must never reach whoever started us from a shell.
+    unsafe {
+        if libc::getpgrp() != libc::getpid() && libc::setpgid(0, 0) != 0 {
+            return Err(Error { code: EX_OSERR, msg: format!("setpgid: {}", std::io::Error::last_os_error()) });
+        }
+    }
+    reap_stale(id)?;
+
     if let Some(dir) = &spec.workdir {
         std::env::set_current_dir(dir)
             .map_err(|e| config_err(format!("workdir {dir}: {e}")))?;
@@ -144,7 +172,84 @@ fn run(id: &str, print: bool) -> Result<i32, Error> {
         .collect::<Result<_, _>>()?;
     let path = cstring(program.as_os_str().as_bytes().to_vec())?;
 
-    spawn_and_wait(id, &path, &argv, &envp)
+    let stop_timeout = spec.stop_timeout_s.unwrap_or(DEFAULT_STOP_TIMEOUT_S);
+    spawn_and_wait(id, &path, &argv, &envp, stop_timeout)
+}
+
+/// If the previous run of this service left processes behind (its `launch` was SIGKILLed
+/// by launchd or by hand, and the child ignored the SIGTERM launchd sent to the group),
+/// kill that whole process group before starting a new one, so two instances never
+/// fight over the same port or files. Identity is checked by pid + start time.
+fn reap_stale(id: &str) -> Result<(), Error> {
+    use crate::procutil::{ident, pgrp_members};
+    let path = paths::service_dir(id).join("run.json");
+    let Ok(raw) = read_private(&path, false) else { return Ok(()) };
+    let Ok(rec) = serde_json::from_slice::<RunRecord>(&raw) else { return Ok(()) };
+    let me = unsafe { libc::getpid() };
+    if rec.launch_pid == me {
+        return Ok(());
+    }
+    if ident(rec.launch_pid).is_some_and(|p| p.start == rec.launch_start) {
+        return Err(Error {
+            code: 75, // EX_TEMPFAIL: launchd retries after ThrottleInterval
+            msg: format!("another launch for this service is running (pid {})", rec.launch_pid),
+        });
+    }
+    // Members of the old group that started no earlier than the old child are its leftovers.
+    let old = rec.launch_pid;
+    let stale: Vec<i32> = pgrp_members(old)
+        .into_iter()
+        .filter(|p| ident(*p).is_some_and(|i| i.pgid == old && i.start >= rec.child_start))
+        .collect();
+    if stale.is_empty() {
+        return Ok(());
+    }
+    log!(WARN, "launch", "{id}: previous run left pids {stale:?} in process group {old}; sending SIGKILL");
+    for p in &stale {
+        unsafe { libc::kill(*p, libc::SIGKILL) };
+    }
+    for _ in 0..40 {
+        if stale.iter().all(|p| ident(*p).is_none_or(|i| i.pgid != old)) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err(Error { code: 75, msg: format!("leftover pids {stale:?} did not exit after SIGKILL") })
+}
+
+fn write_run_record(id: &str, child: libc::pid_t) {
+    use crate::procutil::ident;
+    let me = unsafe { libc::getpid() };
+    let (Some(l), Some(c)) = (ident(me), ident(child)) else { return };
+    let rec = RunRecord { version: 1, launch_pid: me, launch_start: l.start, child_pid: child, child_start: c.start };
+    let dir = paths::service_dir(id);
+    let tmp = dir.join(format!(".run.json.{me}"));
+    let res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        f.write_all(&serde_json::to_vec(&rec).unwrap_or_default())?;
+        std::fs::rename(&tmp, dir.join("run.json"))
+    })();
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        log!(WARN, "launch", "{id}: could not write run.json: {e}");
+    }
+}
+
+/// SIGKILL every other member of our process group (the child and its descendants).
+fn kill_group_except_self(id: &str) {
+    let me = unsafe { libc::getpid() };
+    let pgid = unsafe { libc::getpgrp() };
+    if pgid != me {
+        log!(ERROR, "launch", "{id}: not a process group leader; refusing group kill");
+        return;
+    }
+    let others: Vec<i32> = crate::procutil::pgrp_members(pgid).into_iter().filter(|p| *p != me).collect();
+    log!(WARN, "launch", "{id}: stop timeout reached; sending SIGKILL to {others:?}");
+    for p in others {
+        unsafe { libc::kill(p, libc::SIGKILL) };
+    }
 }
 
 fn cstring(b: Vec<u8>) -> Result<CString, Error> {
@@ -329,7 +434,7 @@ unsafe extern "C" {
     ) -> libc::c_int;
 }
 
-fn spawn_and_wait(id: &str, path: &CString, argv: &[CString], envp: &[CString]) -> Result<i32, Error> {
+fn spawn_and_wait(id: &str, path: &CString, argv: &[CString], envp: &[CString], stop_timeout_s: u32) -> Result<i32, Error> {
     let os_err = |what: &str, rc: libc::c_int| Error {
         code: EX_OSERR,
         msg: format!("{what}: {}", std::io::Error::from_raw_os_error(rc)),
@@ -348,11 +453,12 @@ fn spawn_and_wait(id: &str, path: &CString, argv: &[CString], envp: &[CString]) 
             libc::sigaddset(&mut waitset, *s);
         }
         libc::sigaddset(&mut waitset, libc::SIGCHLD);
+        libc::sigaddset(&mut waitset, libc::SIGALRM);
         // Under SIG_DFL, macOS discards SIGCHLD at generation time even while it is
         // blocked, so sigwait would never see it. A no-op handler keeps it pending.
         // The handler never runs: every signal in the set stays blocked.
         extern "C" fn noop(_: libc::c_int) {}
-        for s in FORWARD.iter().chain(&[libc::SIGCHLD]) {
+        for s in FORWARD.iter().chain(&[libc::SIGCHLD, libc::SIGALRM]) {
             libc::signal(*s, noop as *const () as libc::sighandler_t);
         }
         libc::sigprocmask(libc::SIG_BLOCK, &waitset, std::ptr::null_mut());
@@ -395,7 +501,9 @@ fn spawn_and_wait(id: &str, path: &CString, argv: &[CString], envp: &[CString]) 
             return Err(os_err(&format!("spawn {}", path.to_string_lossy()), rc));
         }
         log!(INFO, "launch", "{id}: started pid {pid} ({}), parent pid {}", path.to_string_lossy(), libc::getpid());
+        write_run_record(id, pid);
 
+        let mut stopping = false;
         loop {
             let mut sig: libc::c_int = 0;
             if libc::sigwait(&waitset, &mut sig) != 0 {
@@ -408,6 +516,16 @@ fn spawn_and_wait(id: &str, path: &CString, argv: &[CString], envp: &[CString]) 
                     return Ok(finish(id, pid, status));
                 }
                 continue;
+            }
+            if sig == libc::SIGALRM {
+                kill_group_except_self(id);
+                continue;
+            }
+            if !stopping && (sig == libc::SIGTERM || sig == libc::SIGINT) {
+                stopping = true;
+                let after = stop_timeout_s.saturating_sub(1).max(1);
+                libc::alarm(after);
+                log!(INFO, "launch", "{id}: stop requested; SIGKILL to the group in {after} s if still running");
             }
             log!(INFO, "launch", "{id}: forwarding signal {sig} to pid {pid}");
             if libc::kill(pid, sig) != 0 {
@@ -458,6 +576,7 @@ mod tests {
             workdir: None,
             env: BTreeMap::new(),
             secrets: vec![],
+            stop_timeout_s: None,
         }
     }
 

@@ -9,6 +9,7 @@ mod collect;
 mod hub;
 mod launch;
 mod paths;
+mod procutil;
 mod runtime;
 mod store;
 
