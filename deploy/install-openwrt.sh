@@ -2,6 +2,15 @@
 # Install or upgrade service-manager on openwrt (NY N1; BusyBox ash, procd). Run as root.
 #
 #   sh install-openwrt.sh --from <file|http(s) URL> [--sha256 HEX] [--role hub,controller]
+#                         [--node NAME] [--hub URL] [--mount DIR] [--data-root DIR] [< token]
+#
+# Defaults fit the hub box (openwrt, NY N1): node openwrt, hub http://127.0.0.1:8790, data on the
+# eMMC data partition /mnt/mmcblk2p4/service-manager, and the controller token minted locally.
+# Another OpenWrt node (e.g. openwrt-1) runs only the controller and gets its node token on stdin:
+#   ssh root@<hub box> 'service-manager hub token create --scope node:<name> …' |
+#     ssh root@<node> 'sh install-openwrt.sh --from … --role controller --node <name>
+#       --hub http://100.114.202.12:8790 --mount /mnt/data --data-root /mnt/data/service-manager'
+#
 #
 # Copy this script and the openwrt/ directory next to it (e.g. to /tmp/sm-deploy/). Fetches the
 # binary into a temp file in /usr/bin, checks the SHA-256 (optional) and that it runs, renames it
@@ -13,12 +22,16 @@ DEST_DIR=/usr/bin
 DEST="$DEST_DIR/service-manager"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
-from="" sha="" role="hub,controller"
+from="" sha="" role="hub,controller" node=openwrt hub=http://127.0.0.1:8790 mount=/mnt/mmcblk2p4 root=/mnt/mmcblk2p4/service-manager
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--from) from="$2"; shift 2 ;;
 	--sha256) sha="$2"; shift 2 ;;
 	--role) role="$2"; shift 2 ;;
+	--node) node="$2"; shift 2 ;;
+	--hub) hub="$2"; shift 2 ;;
+	--mount) mount="$2"; shift 2 ;;
+	--data-root) root="$2"; shift 2 ;;
 	-h | --help) sed -n '2,10p' "$0"; exit 0 ;;
 	*) echo "install-openwrt: unknown argument $1" >&2; exit 2 ;;
 	esac
@@ -26,7 +39,7 @@ done
 [ -n "$from" ] || { echo "install-openwrt: --from <file|URL> is required" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "install-openwrt: run as root" >&2; exit 2; }
 [ -f /etc/openwrt_release ] || { echo "install-openwrt: not OpenWrt; use install-linux.sh" >&2; exit 2; }
-grep -q ' /mnt/mmcblk2p4 ' /proc/mounts || { echo "install-openwrt: /mnt/mmcblk2p4 (eMMC data partition) is not mounted" >&2; exit 1; }
+grep -q " $mount " /proc/mounts || { echo "install-openwrt: $mount (data partition) is not mounted" >&2; exit 1; }
 
 log() { printf 'install-openwrt: %s\n' "$*"; }
 
@@ -66,7 +79,7 @@ for r in $(echo "$role" | tr ',' ' '); do
 			rm -f /etc/init.d/service-manager-agent
 			log "stopped, disabled and removed /etc/init.d/service-manager-agent"
 		fi
-		old=/mnt/mmcblk2p4/service-manager/agent new=/mnt/mmcblk2p4/service-manager/controller
+		old="$root/agent" new="$root/controller"
 		if [ -d "$old" ] && [ ! -e "$new" ]; then
 			mv "$old" "$new"
 			log "moved $old to $new"
@@ -76,17 +89,24 @@ for r in $(echo "$role" | tr ',' ' '); do
 			log "moved agent.toml to controller.toml"
 		fi
 	fi
-	mkdir -p "/mnt/mmcblk2p4/service-manager/$r"
-	chmod 700 "/mnt/mmcblk2p4/service-manager/$r"
-	if [ "$r" = controller ] && [ ! -s /mnt/mmcblk2p4/service-manager/controller/token ]; then
-		# The hub runs on this box: mint the node token locally and hand it straight to the controller.
-		"$DEST" hub token create --scope node:openwrt --name controller-openwrt --data /mnt/mmcblk2p4/service-manager/hub |
-			"$DEST" controller install --hub http://127.0.0.1:8790 --node openwrt --state /mnt/mmcblk2p4/service-manager/controller --no-load
-		# The hub is local: a small spool is enough and keeps eMMC use bounded.
-		sed -i "s/^spool_max_bytes.*/spool_max_bytes = 8388608/" /mnt/mmcblk2p4/service-manager/controller/controller.toml
-		log "controller token minted and controller.toml written"
+	mkdir -p "$root/$r"
+	chmod 700 "$root/$r"
+	if [ "$r" = controller ] && [ ! -s "$root/controller/token" ]; then
+		if [ -d "$root/hub" ] && [ "$hub" = http://127.0.0.1:8790 ]; then
+			# The hub runs on this box: mint the node token locally and hand it straight to the controller.
+			"$DEST" hub token create --scope "node:$node" --name "controller-$node" --data "$root/hub" |
+				"$DEST" controller install --hub "$hub" --node "$node" --state "$root/controller" --no-load
+			# The hub is local: a small spool is enough and keeps flash use bounded.
+			sed -i "s/^spool_max_bytes.*/spool_max_bytes = 8388608/" "$root/controller/controller.toml"
+			log "controller token minted and controller.toml written"
+		else
+			# Remote hub: the node:$node token comes on stdin.
+			"$DEST" controller install --hub "$hub" --node "$node" --state "$root/controller" --no-load
+			[ -s "$root/controller/token" ] || { echo "install-openwrt: no token; pipe a node:$node token into this script" >&2; exit 1; }
+			log "controller.toml written for node $node (hub $hub)"
+		fi
 	fi
-	cp "$HERE/openwrt/$name.init" "/etc/init.d/$name.new"
+	sed -e "s#/mnt/mmcblk2p4/service-manager#$root#g" -e "s#/mnt/mmcblk2p4#$mount#g" "$HERE/openwrt/$name.init" >"/etc/init.d/$name.new"
 	chmod 755 "/etc/init.d/$name.new"
 	mv -f "/etc/init.d/$name.new" "/etc/init.d/$name"
 	"/etc/init.d/$name" enable

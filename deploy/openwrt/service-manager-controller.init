@@ -1,5 +1,6 @@
 #!/bin/sh /etc/rc.common
-# service-manager controller on openwrt (NY N1). procd respawns it.
+# service-manager controller on an OpenWrt node. procd respawns it. Node name and hub URL are in
+# $STATE_DIR/controller.toml; install-openwrt.sh rewrites the paths for the node's data partition.
 # State (spool, token) is on the eMMC data partition: /var is tmpfs on OpenWrt and would lose it.
 # Installed as /etc/init.d/service-manager-controller by deploy/install-openwrt.sh.
 # Check the flags against `service-manager controller --help` of the build you install.
@@ -10,12 +11,10 @@ STOP=09
 
 BIN=/usr/bin/service-manager
 STATE_DIR=/mnt/mmcblk2p4/service-manager/controller
-NODE=openwrt
-HUB=http://127.0.0.1:8790
 
 start_service() {
 	if ! grep -q ' /mnt/mmcblk2p4 ' /proc/mounts; then
-		logger -t service-manager-controller "eMMC data partition /mnt/mmcblk2p4 is not mounted; not starting"
+		logger -t service-manager-controller "data partition /mnt/mmcblk2p4 is not mounted; not starting"
 		return 1
 	fi
 	mkdir -p "$STATE_DIR"

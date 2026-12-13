@@ -1,0 +1,10 @@
+id = "dsh-gw"
+node = "openwrt-1"
+runtime = "docker"
+description = "openwrt-1 WeChat assistant (DSH gateway container), adopted as-is"
+
+[docker]
+container = "dsh-gw"
+
+[exec]
+argv = []
