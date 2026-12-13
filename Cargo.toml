@@ -1,0 +1,30 @@
+[package]
+name = "service-manager"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.88"
+description = "Lightweight multi-node service manager: launchd on macOS, Docker on Linux, a hub for metrics, events and alerts"
+publish = false
+
+[[bin]]
+name = "service-manager"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+lexopt = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "macros", "io-util", "sync"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
