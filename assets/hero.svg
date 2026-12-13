@@ -31,10 +31,10 @@
   <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" xml:space="preserve">
     <rect x="60" y="172" width="440" height="150" rx="12" fill="#0a0f1e" stroke="#2a3563"/>
     <circle cx="80" cy="190" r="5" fill="#ff6b6b"/><circle cx="98" cy="190" r="5" fill="#ffd166"/><circle cx="116" cy="190" r="5" fill="#7cf7d4"/>
-    <text x="78" y="220" fill="#7cf7d4">$ sm events -f --min-severity warning</text>
-    <text x="78" y="248" fill="#c9d1f5">48213 mini   sm.health.failed    kaorou-api</text>
-    <text x="78" y="272" fill="#c9d1f5">48214 phm    sm.alert.fired      cert-expiry</text>
-    <text x="78" y="296" fill="#9aa6d1">48215 mini   sm.health.recovered kaorou-api<tspan fill="#7cf7d4">▍<animate attributeName="opacity" values="1;0;1" dur="1.1s" repeatCount="indefinite"/></tspan></text>
+    <text x="78" y="220" fill="#7cf7d4">$ service-manager events -f</text>
+    <text x="78" y="248" fill="#c9d1f5">48213 mini   health.failed    kaorou-api</text>
+    <text x="78" y="272" fill="#c9d1f5">48214 phm    alert.fired      cert-expiry</text>
+    <text x="78" y="296" fill="#9aa6d1">48215 mini   health.recovered kaorou-api<tspan fill="#7cf7d4">▍<animate attributeName="opacity" values="1;0;1" dur="1.1s" repeatCount="indefinite"/></tspan></text>
   </g>
 
   <!-- links -->
@@ -56,7 +56,7 @@
     <g transform="translate(560 88)">
       <rect width="200" height="64" rx="12" fill="url(#card)" stroke="#33407a"/>
       <text x="16" y="26" fill="#e8ecff" font-weight="700">mini</text>
-      <text x="16" y="47" fill="#9aa6d1" font-size="13">launchd · 16 svc</text>
+      <text x="16" y="47" fill="#9aa6d1" font-size="13">launchd · 12 svc</text>
       <path d="M136 30 L144 24 L152 27 L160 16 L168 20 L176 10 L184 14" stroke="url(#spark)" stroke-width="2" fill="none"/>
     </g>
     <g transform="translate(560 168)">
@@ -77,7 +77,7 @@
   <circle cx="930" cy="200" r="110" fill="url(#hubglow)"><animate attributeName="r" values="96;116;96" dur="3s" repeatCount="indefinite"/></circle>
   <circle cx="930" cy="200" r="58" fill="#0f1730" stroke="#7cf7d4" stroke-width="3"/>
   <text x="930" y="196" fill="#e8ecff" font-size="22" font-weight="800" text-anchor="middle">hub</text>
-  <text x="930" y="220" fill="#9aa6d1" font-size="13" text-anchor="middle">seq 48215</text>
+  <text x="930" y="220" fill="#9aa6d1" font-size="13" text-anchor="middle">openwrt · 48215</text>
 
   <!-- consumer -->
   <g transform="translate(1092 160)">

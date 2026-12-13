@@ -1,70 +1,74 @@
-# 目标架构：service-manager（`sm`）
+# 目标架构：service-manager
 
-本文回答需求文档 §20 的第 5–11 项。现状与问题见 [assessment.md](./assessment.md)，迁移、分阶段计划与待决事项见 [plan.md](./plan.md)。平台能力的原始调研（含来源链接与本机实测）在 [research/](./research/)。
+本文回答需求文档 §20 的第 5–11 项。现状与问题见 [assessment.md](./assessment.md)，迁移、切换计划与待决事项见 [plan.md](./plan.md)。平台能力的原始调研（含来源链接与本机实测）在 [research/](./research/)。名字一律写全称 `service-manager`，不用缩写。
 
 ## 1. 总览
 
-一个 Rust 二进制 `sm`，四种运行方式：
+一个 Rust 二进制 `service-manager`，四种运行方式；macOS 上另有一个已存在的实体 **ams**，只做 TCC/FDA host：
 
-| 模式 | 跑在哪 | 职责 |
+| 组件 | 跑在哪 | 职责 |
 |---|---|---|
-| `sm agent` | 每个节点一个（mini 是 LaunchAgent，Linux 是 systemd 单元） | 采集节点与服务指标、运行本地信息源和健康检查、观察运行时事件、把服务声明落到 launchd 或 Docker、断线时本地缓冲 |
-| `sm hub` | 一个（建议放 server） | 节点清单、指标历史存储与查询、事件日志与订阅、确定性告警、通知 sink、管理 API、浏览器界面 |
-| `sm`（CLI） | 任何能连 hub 的机器 | 人和 AI agent 用的命令行，调用 hub API；`--local` 直接问本机 agent |
-| `sm exec <id>` | 由 launchd 调起 | macOS 服务的启动垫片：读声明和 secret、设好环境、`execve` 成真正的服务进程后消失 |
+| `service-manager agent` | 每个节点一个（mini 是经 ams 启动的 LaunchAgent，Linux 是 systemd 单元，OpenWrt 是 procd 服务） | 采集节点与服务指标、运行本地信息源和健康检查、观察运行时事件、把服务声明落到 launchd 或 Docker、断线时本地缓冲 |
+| `service-manager hub` | 一个，放 NY 的 OpenWrt 路由器 `openwrt`（procd） | 节点清单、指标历史存储与查询、事件日志与订阅、确定性告警、通知 sink、管理 API、浏览器界面 |
+| `service-manager`（CLI） | 任何能连 hub 的机器 | 人和 AI agent 用的命令行，调用 hub API；`--local` 直接问本机 agent |
+| `service-manager launch <id>` | macOS，由 ams 拉起 | 服务的启动垫片：读声明和 secret、设好环境、`execve` 成真正的服务进程 |
+| ams（TCC/FDA host） | macOS，现有的签名启动器 `~/srv/.local/libexec/ams-fda-launcher/ams-fda-launcher`（tcc-host） | 持有并管理全部 FDA/TCC 授权与 allowlist；每个托管服务和 agent 都经它启动，继承授权，不需要二次授权 |
 
 ```
                        Claude Code / DSH / 浏览器（tailnet 内）
                                      │  REST · 长轮询 · SSE
-              ┌──────────────────────▼──────────────────────────┐
-              │ server: sm hub   （只绑 tailnet IP + 127.0.0.1）  │──► DSH /hooks/events（告警通知）
-              │ SQLite：指标帧 · 事件 · 告警 · 声明修订 · token     │──► notify 兜底（DSH 不可用时）
-              └───────▲────────────────▲─────────────────▲──────┘
-         agent 主动连 hub：POST 批次（指标帧 + 事件），GET 长轮询取命令
-              ┌───────┴───────┐ ┌──────┴────────┐ ┌──────┴────────┐
-              │ mini          │ │ server        │ │ phm           │
-              │ sm agent      │ │ sm agent      │ │ sm agent      │
-              │ (LaunchAgent) │ │ (systemd)     │ │ (systemd)     │
-              │ runtime:      │ │ runtime:      │ │ 只做信息源：     │
-              │   launchd     │ │   docker      │ │ systemd 单元、   │
-              │ 源：系统、launchd│ │ 源：系统、docker │ │ Caddy 日志、证书、│
-              │ 日志、HTTP、    │ │ 事件、cgroup、  │ │ HTTP、corectl   │
-              │ tailscale     │ │ HTTP          │ │               │
-              └──────┬────────┘ └──────┬────────┘ └───────────────┘
-        launchctl bootstrap/kill        │ Docker Engine API（unix socket）
-              launchd ── 服务进程        dockerd ── 容器
+       ┌─────────────────────────────▼──────────────────────────────┐
+       │ openwrt（NY，N1 路由器）: service-manager hub（procd）           │──► DSH /hooks/events（告警通知）
+       │ 只绑 tailnet IP + 127.0.0.1；SQLite 在 USB 盘                   │──► notify 兜底（DSH 不可用时）
+       └──────▲──────────────────▲──────────────────▲───────────────┘
+   agent 主动连 hub：POST 批次（指标帧 + 事件），GET 长轮询取命令；phm 的 agent 兼做 hub 看门狗
+   ┌──────────┴──────────┐ ┌─────────┴──────────┐ ┌─────────┴──────────┐
+   │ mini                │ │ server             │ │ phm                │
+   │ agent（经 ams 启动）  │ │ agent（systemd）    │ │ agent（systemd）    │
+   │ runtime: launchd    │ │ runtime: docker    │ │ 只做信息源：          │
+   │ 源：系统、launchd、    │ │ 源：系统、docker 事件、│ │ systemd 单元、Caddy  │
+   │ 日志、HTTP、tailscale │ │ cgroup、HTTP        │ │ 日志、证书、corectl   │
+   └──────────┬──────────┘ └─────────┬──────────┘ └────────────────────┘
+   launchd ── ams ── 服务进程          dockerd ── 容器
 ```
 
 核心立场：
 
-- **管理层不做进程监管。** 服务的拉起、重启、退出码、资源限额由 launchd 或 dockerd 负责；服务定义也由它们持久化（plist 文件、带重启策略的容器）。`sm` 任何部分崩溃，服务照跑；重启后靠 launchd / dockerd 自己回来。
+- **管理层不做进程监管。** 服务的拉起、重启、退出码、资源限额由 launchd 或 dockerd 负责；服务定义也由它们持久化（plist 文件、带重启策略的容器）。`service-manager` 任何部分崩溃，服务照跑；重启后靠 launchd / dockerd 自己回来。
 - **指标、事件、告警分开。** 指标是定频采样，存成有界的时间序列；事件是状态变化，带稳定 ID 和全局游标；告警是规则对指标和事件的确定性判定，带生命周期和通知策略。
 - **集中存储与告警，本地采集与检查。** 采集、健康检查、日志门禁在节点本地进行，断线期间照常；历史、规则、通知在 hub 一处。
 - **没有 LLM，没有共识，没有外部 TSDB 或消息队列。**
 
 ## 2. 组件与职责
 
-### 2.1 `sm agent`
+### 2.1 `service-manager agent`
 
 - **系统采集**：定频（默认 10 s）读 CPU、内存、swap、磁盘、网络、负载、进程数；低频（默认 60 s）读文件系统容量、温度、GPU。每平台自写薄 FFI / procfs 解析（[research/macos.md §7](./research/macos.md)：`sysinfo` 缺 macOS 的 pressure、压缩内存、footprint、整盘 IO 和 GPU）。
 - **运行时适配**：macOS 生成 LaunchAgent plist 并调用 `launchctl`；Linux 调 Docker Engine API。按 hub 下发的期望状态对账（reconcile），报告漂移。
 - **信息源**：健康检查（http/tcp/command）、日志尾随与门禁、launchd/Docker/systemd 状态观察、证书、Caddy 访问日志、Tailscale 状态等（§8）。每个源独立运行、独立报错。
 - **断线缓冲**：最近 30 min 的指标帧留在内存环形缓冲（本地查询用）；未被 hub 确认的批次写入磁盘 spool（上限 64 MiB），重连后按序重放。
-- **本地接口**：unix socket（macOS `~/.local/state/sm/agent.sock`，Linux `/run/sm/agent.sock`），给 `sm --local` 和 `sm exec` 以外的本机工具用。不在网络上监听。
+- **本地接口**：unix socket（macOS `~/.local/state/service-manager/agent.sock`，Linux `/run/service-manager/agent.sock`），给 `service-manager --local` 用。不在网络上监听。
 - **不做的事**：不评估告警规则，不发通知，不长期持有任何服务进程。唯一会 fork 的地方是有超时的一次性命令（`command` 健康检查、构建命令、`launchctl`、`systemctl show`）。
 
-### 2.2 `sm hub`
+### 2.2 `service-manager hub`
 
 - 接收 agent 批次：指标帧写入 SQLite，事件去重后分配全局序号 `seq`。
-- 维护节点在线状态与数据新鲜度，产生 `sm.node.online/offline`。
+- 维护节点在线状态与数据新鲜度，产生 `node.online/offline`。
 - 告警引擎：每 10 s 在内存里最近 30 min 的指标窗口和新事件上评估规则；管理告警生命周期、静默、分组、通知（§9）。
 - 对外 API：状态、指标查询、事件订阅、告警、日志与进程快照（经 agent 按需取回）、管理操作（§10）。
 - 声明存储：服务、信息源、规则、sink 的期望状态带修订历史，下发给对应 agent。
 - 浏览器界面：内嵌静态页面（§11）。
 
-### 2.3 `sm exec <id>`（仅 macOS）
+### 2.3 ams：TCC/FDA host（仅 macOS）
 
-LaunchAgent 的 `ProgramArguments` 指向它（需要完全磁盘访问的服务则指向 `tcc-host run sm-<id>`，再由 `tcc-host` 启动 `sm exec <id>`）。它读 agent 落盘的 `launch.json`（argv、workdir、env，0600）和该服务的 secret 文件（0600），清空继承的环境、设好声明的环境、`chdir`，然后 `execve` 成真正的服务。它不 fork、不联网、不等待，所以 launchd 监管的就是服务本身（或 `tcc-host` 包着的服务），secret 也不会以明文写进 plist（`~/Library/LaunchAgents` 默认 0644）。
+所有 FDA/TCC 授权都由 ams 这个实体持有：它就是现在 AMS 用的签名启动器（tcc-host，Developer ID `88U7V98QAC`，签名 identifier `tcc-host`），完全磁盘访问授权在它的路径上。service-manager 自己不申请、不持有任何 TCC 授权，切换时也不需要二次授权。
+
+- **启动链**：LaunchAgent 的 `ProgramArguments = [<ams 启动器>, run, service-manager.<id>]` → ams 按 allowlist 启动 `service-manager launch <id>` 作为自己的子进程，并留在父进程位置转发信号、以子进程状态退出 → `service-manager launch` 读 agent 落盘的 `launch.json`（argv、workdir、env，0600）和该服务的 secret 文件（0600），清空继承的环境、设好声明的环境、`chdir`，再 `execve` 成真正的服务。TCC 的"责任进程"是 ams，服务因此继承 ams 的授权。
+- **为什么 ams 留在父进程位置**：launchd 直接拉起的进程自己就是责任进程，`execve` 之后身份变成被执行的程序（多半是未签名的 Python），授权随之丢失；ams 的设计正是一直做父进程（[research/macos.md §10](./research/macos.md)）。
+- **launchd 仍是监管者**：ams 不重启、不读日志（服务的 stdout/stderr 直接继承 launchd 打开的日志文件）。ams 被杀时，launchd 按默认行为（`AbandonProcessGroup = false`）清掉同一进程组里的服务，再按 `KeepAlive` 整体拉起，不会留下孤儿抢端口。每个服务多一个 ams 进程，实测 RSS 1–8 MB，Phase 0 测 footprint。
+- **授权信息由 ams 管理**：需要的信息是 ams 的 allowlist（`~/srv/.config/tcc-host/allow.json`，每条 `exe`/`args`/`cwd`）。service-manager 只为自己的服务登记以 `service-manager.` 开头的条目（`exe` = `service-manager` 二进制，`args = [launch, <id>]`），原子写入，不碰其他条目，写完用 ams 的 `check <service>` 校验。ams 二进制本身不改、不重签，授权保持不变。
+- **默认全部经 ams**：现在 16 个服务都在 ams 下运行、都继承 FDA，切换后保持一致，避免某个服务因为少了授权在切换当晚出错。不需要任何授权的服务以后可以逐个改为直接启动 `service-manager launch`。agent 自己也经 ams 启动，所以它跑的 `command` 检查、构建命令同样有授权。
+- 新增一种 TCC 权限（例如辅助功能、屏幕录制）时，只授给 ams 一次，所有服务即可继承。
 
 ## 3. 资源模型
 
@@ -91,9 +95,17 @@ LaunchAgent 的 `ProgramArguments` 指向它（需要完全磁盘访问的服务
 
 ## 4. 节点、传输与断线
 
-**网络**：复用现有 tailnet，不引入新的 overlay、mesh 或 TLS 栈（tailnet 是 WireGuard 端到端加密）。hub 只监听 tailnet IP 与 127.0.0.1，并通过 Tailscale Service `svc:sm` 发布，agent 和 CLI 按服务名访问；以后挪 hub 只需改服务的宿主。浏览器访问经 `tailscale serve` 拿 HTTPS 证书。
+**网络**：复用现有 tailnet，不引入新的 overlay、mesh 或 TLS 栈（tailnet 是 WireGuard 端到端加密）。hub 只监听 tailnet IP 与 127.0.0.1，并通过 Tailscale Service `svc:service-manager` 发布，agent 和 CLI 按服务名访问；以后挪 hub 只需改服务的宿主。浏览器访问经 `tailscale serve` 拿 HTTPS 证书。
 
-**方向**：所有连接由 agent 主动发起，agent 不在网络上监听。好处是 tailnet ACL 只需放行"所有节点 → hub 的一个端口"（现状里 racknerd 到 mini:18090 就卡在缺一条 grant），也把"谁能操作节点"收敛到 hub 一处。
+**hub 放在 NY 的 `openwrt`**（Phicomm N1，4 × Cortex-A53，1.8 GiB 内存、可用 1.3 GiB，已连续运行 277 天，平时负载 0.0x；系统本身就是 musl，`aarch64-unknown-linux-musl` 静态二进制直接可用）。理由：它不跑任何重负载，server 被 DSH 拖垮或 mini 内存吃紧时监控和告警不受牵连；server 宕机时 hub 仍在，能发现并经兜底通知报告 DSH 所在机器的故障。数据库放外接 USB 盘（SanDisk，110 GB 可用；内置 eMMC 只剩几百 MB）。代价与对策：
+
+- CPU 慢：长时间范围查询走 5 min / 1 h 降采样表；查询预算在 openwrt 上实测（Phase 0）。
+- 与 mini、server 同在 NY 家里，断电或断网会一起失联：由 phm（数据中心，不同故障域）的 agent 做 hub 看门狗（§9）。
+- tailnet ACL：现在 mini、server 到 openwrt 只通 22 端口（实测 80 端口不通，phm 能通），需要加一条放行各节点 → openwrt 的 hub 端口的 grant。
+- 机器上还跑着 dnsmasq、hostapd、Tailscale exit node，并正在部署 llmgateway；hub 预算 ≤ 30 MB RSS，不影响它们。
+- OpenWrt 用 procd：hub 与 agent 各一个 `/etc/init.d` 脚本（`procd_set_param respawn`）。
+
+**方向**：所有连接由 agent 主动发起，agent 不在网络上监听。好处是 tailnet ACL 只需放行"所有节点 → hub 的一个端口"（现状里 racknerd 到 mini:18090 就卡在缺一条 grant，mini、server 到 openwrt 也只通 22），也把"谁能操作节点"收敛到 hub 一处。
 
 **协议**（HTTP/1.1 + JSON，带版本的 DTO，两端在边界校验，增量演进）：
 
@@ -106,12 +118,12 @@ LaunchAgent 的 `ProgramArguments` 指向它（需要完全磁盘访问的服务
 
 **断线行为**：
 
-- agent 照常采集、检查、生成事件；批次写入 spool（追加写分段文件，64 MiB 上限 ≈ 单节点 12 天的帧）。满了删最旧段，并产生 `sm.data.gap` 事件说明丢掉的时间范围。
+- agent 照常采集、检查、生成事件；批次写入 spool（追加写分段文件，64 MiB 上限 ≈ 单节点 12 天的帧）。满了删最旧段，并产生 `data.gap` 事件说明丢掉的时间范围。
 - 重连后按序重放。hub 对帧按 `(node, ts)`、对事件按 `id` 去重写入，重放是幂等的。
 - 重放的旧数据进入历史，不回溯触发指标阈值告警（避免恢复连接时告警风暴）；状态类事件（崩溃、健康失败）照常进入事件流，带原始时间，告警引擎把它们标记为 `delayed`。
-- hub 在 60 s 没收到某节点批次时产生 `sm.node.offline`。hub 所在节点的 Tailscale 状态会附在事件里，用来区分"agent 挂了但节点在线"和"节点或网络不可达"。
+- hub 在 60 s 没收到某节点批次时产生 `node.offline`。hub 所在节点的 Tailscale 状态会附在事件里，用来区分"agent 挂了但节点在线"和"节点或网络不可达"。
 
-**时钟**：帧和事件用 agent 时间戳（UTC，毫秒）。hub 在握手和每批比较时钟，偏差超过 2 s 产生 `sm.node.clock_skew`。
+**时钟**：帧和事件用 agent 时间戳（UTC，毫秒）。hub 在握手和每批比较时钟，偏差超过 2 s 产生 `node.clock_skew`。
 
 ## 5. 服务运行时
 
@@ -146,15 +158,15 @@ trait Runtime {
 | 每服务网络 IO | 不可用（只有私有框架） | `/proc/<pid>/net/dev`（host 网络模式不可用） |
 | 日志 | launchd 写文件，不轮转，由 agent 轮转 | 驱动 `local`，按大小轮转 |
 | 版本与回滚 | 发布目录 + `current` 链接 | 镜像 digest |
-| 健康检查 | 由 sm 做 | 由 sm 做；容器自带的 healthcheck 作为额外观察 |
+| 健康检查 | 由 service-manager 做 | 由 service-manager 做；容器自带的 healthcheck 作为额外观察 |
 
 ### 5.2 macOS：每服务一个 LaunchAgent
 
-**生成的 plist**（`~/Library/LaunchAgents/<prefix>.sm.<id>.plist`，前缀可配置，例如 `app.lishuyu`；sm 只碰带自己前缀的文件）：
+**生成的 plist**（`~/Library/LaunchAgents/<prefix>.service-manager.<id>.plist`，前缀可配置，例如 `app.lishuyu`；service-manager 只碰带自己前缀的文件）：
 
 | 声明字段 | plist 键 | 说明 |
 |---|---|---|
-| `exec.argv` 等 | `ProgramArguments = [sm, exec, <id>]`；`launchd.fda = true` 时为 `[tcc-host, run, sm-<id>]` 并生成 `tcc-host` allowlist 条目 | argv、env、secret 不进 plist |
+| `exec.argv` 等 | `ProgramArguments = [<ams 启动器>, run, service-manager.<id>]`，并在 ams 的 allowlist 登记 `service-manager.<id>` → `service-manager launch <id>`（§2.3） | argv、env、secret 不进 plist |
 | `launchd.restart = always / on-failure / never` | `KeepAlive = true` / `{SuccessfulExit = false, Crashed = true}` / `false` | |
 | `launchd.throttle_s` | `ThrottleInterval` | 默认 10 s |
 | `launchd.stop_timeout_s` | `ExitTimeOut` | `kaorou-daemon` 这类排空型服务设 14400 |
@@ -169,35 +181,37 @@ trait Runtime {
 | 注册并启动 | 写 plist（原子替换）→ `launchctl enable` → `launchctl bootstrap gui/$UID <plist>` |
 | 停止（期望状态 stopped） | `launchctl disable`（持久化到 launchd 的覆盖库，重启后仍停）→ `launchctl bootout` |
 | 重启 | `launchctl kill SIGTERM gui/$UID/<label>`，等 kqueue 收到退出，KeepAlive 拉起新进程；排空型服务先过前置条件检查（§10.4） |
-| 更新声明 | plist 有变化才 `bootout` + `bootstrap`；只改 argv/env/secret 时 plist 不变，重启即可（`sm exec` 每次启动都重读 `launch.json`） |
-| 注销 | `bootout`，删 plist 与 allowlist 条目，保留日志 |
+| 更新声明 | plist 有变化才 `bootout` + `bootstrap`；只改 argv/env/secret 时 plist 不变，重启即可（`service-manager launch` 每次启动都重读 `launch.json`） |
+| 注销 | `bootout`，删 plist 与 ams allowlist 里的对应条目，保留日志 |
 
 `launchctl kickstart -k` 发 SIGKILL 还是 SIGTERM、`ExitTimeOut` 在 `kill` 路径是否生效，Phase 0 用测试标签实测后再定（[plan.md](./plan.md) 的 Phase 0）。
 
-**状态观察**（不轮询）：拿到作业 PID 后用 kqueue `EVFILT_PROC | NOTE_EXIT` 订阅退出；退出事件到达后执行一次 `launchctl print` 取新 PID、`runs`、`last exit code/reason`，生成 `sm.service.crashed` / `restarted` / `stopped` 事件；另每 60 s 用一次 `launchctl list`（一次 exec 列出全部作业）兜底对账，覆盖 agent 自己重启期间错过的事件。`launchctl print` 的文本格式不是 API，解析要宽松，字段缺失时降级为 `unknown` 并让 `launchd` 源报告 failing，而不是猜。
+**状态观察**（不轮询）：拿到作业 PID 后用 kqueue `EVFILT_PROC | NOTE_EXIT` 订阅退出；退出事件到达后执行一次 `launchctl print` 取新 PID、`runs`、`last exit code/reason`，生成 `service.crashed` / `restarted` / `stopped` 事件；另每 60 s 用一次 `launchctl list`（一次 exec 列出全部作业）兜底对账，覆盖 agent 自己重启期间错过的事件。`launchctl print` 的文本格式不是 API，解析要宽松，字段缺失时降级为 `unknown` 并让 `launchd` 源报告 failing，而不是猜。
 
-**发布与回滚**：`deploy.kind = "release-dir"` 的服务，每个版本一个不可变目录 `~/srv/opt/<id>/releases/<rev>/`，由声明里的构建命令产出（例如 `git worktree` 检出某个 sha 后 `uv sync --frozen`；构建是 agent 的一次性子进程，有超时，输出存进部署记录）；成功后原子切换 `current` 链接、重启、过健康门禁，失败切回上一个目录并重启。`deploy.kind = "external"` 的服务由它自己的部署脚本更新，sm 只负责重启与观察。
+**发布与回滚**：`deploy.kind = "release-dir"` 的服务，每个版本一个不可变目录 `~/srv/opt/<id>/releases/<rev>/`，由声明里的构建命令产出（例如 `git worktree` 检出某个 sha 后 `uv sync --frozen`；构建是 agent 的一次性子进程，有超时，输出存进部署记录）；成功后原子切换 `current` 链接、重启、过健康门禁，失败切回上一个目录并重启。`deploy.kind = "external"` 的服务由它自己的部署脚本更新，service-manager 只负责重启与观察。
 
-**登录会话依赖**：LaunchAgent 只在 GUI 登录会话（`gui/$UID` 域）里运行。mini 现在开了自动登录、关了 FileVault，所以断电重启后会话自动出现、服务自动回来。sm 不引入特权 daemon、不改登录设置；agent 把"`gui/$UID` 域是否存在、自动登录是否开启、FileVault 是否开启"作为节点能力上报，域不存在时产生 `sm.node.session_missing`。若将来开启 FileVault，重启后要有人登录一次服务才会运行（[plan.md 待决事项](./plan.md#待决事项)）。
+**登录会话依赖**：LaunchAgent 只在 GUI 登录会话（`gui/$UID` 域）里运行。mini 现在开了自动登录、关了 FileVault，所以断电重启后会话自动出现、服务自动回来。service-manager 不引入特权 daemon、不改登录设置；agent 把"`gui/$UID` 域是否存在、自动登录是否开启、FileVault 是否开启"作为节点能力上报，域不存在时产生 `node.session_missing`。若将来开启 FileVault，重启后要有人登录一次服务才会运行（[plan.md 待决事项](./plan.md#待决事项)）。
 
 **其他约束**：macOS 13+ 每新增一个 LaunchAgent 会弹一次"已添加后台项目"通知并列入"登录项与扩展"，用户在那里关掉的作业会静默加载失败——agent 检测到并报告。plist 必须属当前用户且不可被组/其他人写。
 
-**未托管的 launchd 作业**（chrome-cookie-proxy、claude-rc-launcher、handshake-jobs 等）可以只登记为"观察对象"：`launchd` 源按 label 观察状态、退出码与重启次数，sm 不改它们。
+**未托管的 launchd 作业**（chrome-cookie-proxy、claude-rc-launcher、handshake-jobs 等）可以只登记为"观察对象"：`launchd` 源按 label 观察状态、退出码与重启次数，service-manager 不改它们。
 
 ### 5.3 Linux：Docker
 
 - **客户端**：自写薄客户端（tokio `UnixStream` + hyper 1.x），只覆盖用到的约 10 个端点；先 `GET /_ping` 协商 API 版本。不用 bollard（全量 OpenAPI 模型，体积与编译时间大，[research/linux.md §1](./research/linux.md)）。
-- **托管容器**：名字 `sm-<id>`，标签 `sm.service`、`sm.revision`、`sm.spec-hash`；sm 只对带 `sm.service` 标签的容器做写操作。
+- **托管容器**：名字 `service-manager-<id>`，标签 `service-manager.service`、`service-manager.revision`、`service-manager.spec-hash`；service-manager 只对带 `service-manager.service` 标签的容器做写操作。
 - **声明 → 容器**：远程请求不透传 Engine API。agent 按策略自己构造 `HostConfig`：拒绝 `privileged`、host 的 PID/网络/IPC/user 命名空间、`seccomp/apparmor=unconfined`；`CapDrop=ALL`，只允许白名单里的 `CapAdd`；卷只允许命名卷和白名单根目录下的宿主路径；设备按节点白名单（例如 server 的 `/dev/dri`）；端口只允许绑 127.0.0.1 或 tailnet IP；日志驱动强制 `local` 并设大小上限；镜像必须按 digest 钉住。
-- **部署**：pull `image@sha256:…` 并核对 `RepoDigests` → 停旧容器 → 改名为 `sm-<id>.prev` → 创建并启动新容器 → 健康门禁 → 成功删旧容器（保留旧镜像）；失败停新、改回、启动旧，产生 `sm.deployment.failed` 与回滚事件。单节点非 HA，切换期间有短暂中断，这是声明过的取舍。
+- **部署**：pull `image@sha256:…` 并核对 `RepoDigests` → 停旧容器 → 改名为 `service-manager-<id>.prev` → 创建并启动新容器 → 健康门禁 → 成功删旧容器（保留旧镜像）；失败停新、改回、启动旧，产生 `deployment.failed` 与回滚事件。单节点非 HA，切换期间有短暂中断，这是声明过的取舍。
 - **事件**：一条 `GET /events?filters=type=container` 长连接作为触发器。dockerd 只在内存里保留最近 256 条事件、重启即清空，所以真相以对账为准：重连后与每 60 s 列出并 inspect 带标签的容器，对比 `StartedAt`、`FinishedAt`、`ExitCode`、`OOMKilled`、`RestartCount`、`Health`，补出错过的事件。
 - **指标**：直接读 cgroup v2（路径取自 `/proc/<pid>/cgroup`），网络读 `/proc/<pid>/net/dev`。server 上已验证 `docker` 组用户不经 sudo 可读。
-- **compose 项目**：DSH 这类自带部署流程的 compose 项目只作为观察对象（按 `com.docker.compose.project` 标签归组），sm 不对其做生命周期操作。
-- **agent 身份**：系统用户 `sm`，附加 `docker` 组。能访问 rootful Docker socket 等同 root，这一点写进文档；收敛靠上面的声明策略和 hub 侧的权限范围。
+- **compose 项目**：DSH 这类自带部署流程的 compose 项目只作为观察对象（按 `com.docker.compose.project` 标签归组），service-manager 不对其做生命周期操作。
+- **agent 身份**：系统用户 `service-manager`，附加 `docker` 组。能访问 rootful Docker socket 等同 root，这一点写进文档；收敛靠上面的声明策略和 hub 侧的权限范围。
 
-### 5.4 只做信息源的节点（phm）
+### 5.4 只做信息源的节点（phm、openwrt）
 
-phm 没有 Docker、内存只有 961 MiB，平台 core 由 systemd 和它自己的 deployer/corectl 管理。sm 在 phm 上不托管任何服务，agent 只运行信息源：系统指标、`systemd` 单元观察（core、caddy、tailscaled、tinyproxy）、Caddy JSON 访问日志（按站点统计请求与 5xx）、证书到期、公网端点 HTTP 检查、`corectl status` 的插件状态变化。agent 以系统用户 `sm` 运行，附加读日志所需的组（`systemd-journal`，Caddy 日志目录的属组 Phase 1 核实）。
+phm 没有 Docker、内存只有 961 MiB，平台 core 由 systemd 和它自己的 deployer/corectl 管理。service-manager 在 phm 上不托管任何服务，agent 只运行信息源：系统指标、`systemd` 单元观察（core、caddy、tailscaled、tinyproxy）、Caddy JSON 访问日志（按站点统计请求与 5xx）、证书到期、公网端点 HTTP 检查、`corectl status` 的插件状态变化。agent 以系统用户 `service-manager` 运行，附加读日志所需的组（`systemd-journal`，Caddy 日志目录的属组 Phase 1 核实）。
+
+openwrt 上同样跑一个 agent（procd），只做信息源：系统指标、procd 服务观察（`ubus call service list` 给出实例与 PID，例如 llmgateway）、Tailscale 状态。OpenWrt 的服务由 procd 监管，service-manager 不托管。
 
 ## 6. 系统监控与指标
 
@@ -228,7 +242,7 @@ phm 没有 Docker、内存只有 961 MiB，平台 core 由 systemd 和它自己�
 | `node.memory.psi.{some,full}_avg60` | — | `/proc/pressure/memory`（文件不存在时不产生） |
 | `node.swap.{total,used}_bytes` | `vm.swapusage` | `/proc/meminfo` |
 | `node.swap.{in,out}_bytes_rate` | `swapins/swapouts` × 页大小 | `/proc/vmstat` `pswpin/pswpout` |
-| OOM | 节点级不可用；服务级见 jetsam 退出原因 | `/proc/vmstat oom_kill` 增量 → `sm.node.oom_kill` 事件 |
+| OOM | 节点级不可用；服务级见 jetsam 退出原因 | `/proc/vmstat oom_kill` 增量 → `node.oom_kill` 事件 |
 | `node.fs.{size,used,avail}_bytes{mount}`（60 s） | `getmntinfo`，APFS 按容器去重 | `statvfs` + `mountinfo` 过滤 |
 | `node.disk.{read,write}_bytes_rate{device}`、`ops_rate` | IOKit `IOBlockStorageDriver` Statistics | `/proc/diskstats` |
 | `node.disk.health{device}`（state，60 s） | 只有 SMART Verified / Failing | 不可用（smartctl 需 root 或 disk 组） |
@@ -238,7 +252,7 @@ phm 没有 Docker、内存只有 961 MiB，平台 core 由 systemd 和它自己�
 | `node.gpu.power_watts` | 私有 IOReport（可选） | NVIDIA `power.draw` |
 | `node.uptime_seconds`、`node.boot_time`（info）、`node.process.count` | `kern.boottime`、`proc_listallpids` | `/proc/stat btime`、`/proc` |
 | `node.tailscale.online`、`node.tailscale.peer_online{peer}`（60 s） | `tailscale status --json`（CLI 在 App 包内） | 同 |
-| `sm.agent.{rss_bytes,cpu_rate,spool_bytes,collect_seconds}` | agent 自身 | 同 |
+| `agent.{rss_bytes,cpu_rate,spool_bytes,collect_seconds}` | agent 自身 | 同 |
 
 ### 6.3 服务指标
 
@@ -282,7 +296,7 @@ CREATE TABLE frames_1h  (/* 同上 */);
 | 1 h | 2 年 | 32 MB | 96 MB |
 | 合计 | | 117 MB | ≈ 350 MB（含 SQLite 开销 ≤ 420 MB） |
 
-保留天数可配置；`sm hub storage-plan` 按实际列数打印预计稳态大小。原始数据量按此模型估算，Phase 1 实测后修正。
+保留天数可配置；`service-manager hub storage-plan` 按实际列数打印预计稳态大小。原始数据量按此模型估算，Phase 1 实测后修正。
 
 ### 7.2 事件、告警与声明
 
@@ -306,22 +320,22 @@ CREATE TABLE sink_cursors (sink TEXT PRIMARY KEY, seq INTEGER);
 
 ### 8.1 源
 
-源是 agent（或 hub）里的一个独立任务，有自己的配置、启用开关、状态和错误计数。一个源 panic 或超时，只把它自己标为 failing 并产生 `sm.source.unavailable`，按退避重启；其他源不受影响。所有 I/O 都有超时。不做动态插件：新种类就是仓库里的新代码，长尾靠 `command` 和 `webhook`。
+源是 agent（或 hub）里的一个独立任务，有自己的配置、启用开关、状态和错误计数。一个源 panic 或超时，只把它自己标为 failing 并产生 `source.unavailable`，按退避重启；其他源不受影响。所有 I/O 都有超时。不做动态插件：新种类就是仓库里的新代码，长尾靠 `command` 和 `webhook`。
 
 | 种类 | 位置 | 产出 |
 |---|---|---|
-| `system` | 每个 agent，常开 | 节点指标、`sm.node.rebooted`、OOM 事件 |
+| `system` | 每个 agent，常开 | 节点指标、`node.rebooted`、OOM 事件 |
 | `launchd` | macOS agent | 托管与观察中的作业状态、退出、重启 |
 | `docker` | Linux agent | 容器状态、退出、OOM、健康、cgroup 指标 |
 | `systemd` | Linux agent | 指定单元的 ActiveState、NRestarts、退出状态（每 30 s 一次 `systemctl show`） |
 | `http` / `tcp` / `command` | 任意 agent | 健康检查（§8.2） |
-| `log` | 任意 agent | 尾随服务日志（文件或 Docker 日志），分级、按原因签名，经门禁产生 `sm.log.error`；每服务错误行速率指标 |
+| `log` | 任意 agent | 尾随服务日志（文件或 Docker 日志），分级、按原因签名，经门禁产生 `log.error`；每服务错误行速率指标 |
 | `cert` | 任意 agent | 按 SNI 连 TLS 端点，`cert.days_left{name}` 指标 |
 | `caddy` | phm | Caddy JSON 访问日志 → 每站点请求速率、按状态类的速率 |
-| `tailscale` | 每个 agent | 本机与对端在线状态 |
+| `tailscale` | 每个 agent | 本机与对端在线状态；节点声明的 Tailscale Services（如 `svc:bili`）缺失时重新广播（替代 ams-watch 的 `advertise_tailscale`，属于声明状态的对账） |
 | `prometheus` | 任意 agent | 抓取文本格式端点里白名单内的序列 |
 | `webhook` | hub | 外部生产者推送事件（应用业务事件、UptimeFlare 等），按 token 限定类型前缀 |
-| `escalate` | hub | 兼容 `warn` 的 `POST /escalate`，转成 `sm.external.warn` 事件；Windows laptop、n8 等不跑 agent 的机器继续用 |
+| `escalate` | hub | 兼容 `warn` 的 `POST /escalate`，转成 `external.warn` 事件；Windows laptop、n8 等不跑 agent 的机器继续用 |
 
 日志门禁移植 AMS 的 `LogGate`：原因签名折叠数字、id、时间戳；只在原因**新出现**、**沉寂 12 h 后复发**、**抖动**（1 h 内 5 次，最多每 6 h 一条）时产生事件，其余只计数。每服务的原因表有上限（LRU 1000）。日志文件的变化用 kqueue `EVFILT_VNODE`（macOS）/ inotify（Linux）唤醒，不可用时退化为 2 s 一次 `stat`。
 
@@ -329,7 +343,8 @@ CREATE TABLE sink_cursors (sink TEXT PRIMARY KEY, seq INTEGER);
 
 - 种类：`http`（期望状态码范围）、`tcp`、`command`（argv，退出 0 为健康，输出截断）、`launchd`/`docker` 运行状态、容器自带 healthcheck。
 - 参数：`interval_s`、`timeout_s`、`failure_threshold`（连续失败次数）、`recovery_threshold`（连续成功次数）、`start_grace_s`（启动或部署后这段时间内失败不计）。
-- 状态机：unknown → starting（宽限期）→ healthy ⇄ unhealthy。只在跨过阈值时产生 `sm.health.failed` / `sm.health.recovered`。
+- 状态机：unknown → starting（宽限期）→ healthy ⇄ unhealthy。只在跨过阈值时产生 `health.failed` / `health.recovered`。
+- `on_unhealthy = "restart"`（每服务可选，默认不开）：进程在跑但持续不健康时由 agent 重启它，受与 §10.4 相同的护栏约束（冷却 30 min、每服务每天 3 次、全节点每小时 4 次、维护冻结）。用来保持 ams-watch 现在对 orm-tile-cache、openwrt-dsh-watch 的自动重启行为；崩溃后的重启仍由 launchd 负责。
 - 检查在服务所在节点本地运行，断线期间照常；结果随事件进 spool。
 - 一个检查自身出错（DNS 失败、命令不存在）是源的故障，与"被检查对象不健康"分开报告。
 
@@ -342,15 +357,15 @@ CREATE TABLE sink_cursors (sink TEXT PRIMARY KEY, seq INTEGER);
 | 种类 | 例 |
 |---|---|
 | `threshold` | 指标在窗口内的 avg/max/min/last 与阈值比较，持续 `for` 才触发；恢复用独立的 `resolve` 阈值与持续时间（滞回），短时尖峰不触发 |
-| `event_count` | 某类事件在窗口内达到 N 次，例如 10 min 内 3 次 `sm.service.crashed` = 崩溃循环 |
-| `event_state` | 由事件直接驱动的状态，例如 `sm.health.failed` 到 `recovered` 之间、`sm.node.offline` 到 `online` 之间 |
+| `event_count` | 某类事件在窗口内达到 N 次，例如 10 min 内 3 次 `service.crashed` = 崩溃循环 |
+| `event_state` | 由事件直接驱动的状态，例如 `health.failed` 到 `recovered` 之间、`node.offline` 到 `online` 之间 |
 | `absence` | 某节点或源在 N 分钟内没有数据 |
 
 **生命周期**：inactive → pending（条件成立，等 `for`）→ firing → resolved。指纹 = 规则 id + 标签集，状态按指纹存，重复事件（同一 `id`）不会被计两次。
 
 **通知策略**：触发、严重度升级、恢复时各通知一次；持续触发期间只在 `repeat_interval`（默认 12 h）后再提醒一次；同一节点在 `group_wait`（30 s）内触发的多条合成一条通知。静默（维护）按匹配条件（节点、服务、规则）加时限与原因，静默期间告警照常记录为 `silenced`、不发通知。ack 针对一个告警指纹，不针对单次出现。
 
-**事件与告警的关系**：阈值规则进入 firing 时先产生事实事件 `sm.resource.threshold`（恢复时 `sm.resource.recovered`），再由告警层决定是否产生 `sm.alert.fired` 和通知。静默只挡后者。
+**事件与告警的关系**：阈值规则进入 firing 时先产生事实事件 `resource.threshold`（恢复时 `resource.recovered`），再由告警层决定是否产生 `alert.fired` 和通知。静默只挡后者。
 
 **默认规则**（阈值可改）：
 
@@ -361,9 +376,9 @@ CREATE TABLE sink_cursors (sink TEXT PRIMARY KEY, seq INTEGER);
 | macOS 内存压力 | `pressure` ≥ warning 持续 5 min / = critical 持续 1 min | warning / critical |
 | swap 抖动 | `swap.out_bytes_rate` 10 min 平均 > 10 MB/s | warning |
 | 磁盘将满 | `fs.used` > 90% 或可用 < 5 GiB / > 95% | warning / critical |
-| 节点离线 | `sm.node.offline` 持续 2 min | critical |
-| 崩溃循环 | 10 min 内 ≥ 3 次 `sm.service.crashed` | error |
-| 健康检查失败 | `sm.health.failed` 未恢复 | error |
+| 节点离线 | `node.offline` 持续 2 min | critical |
+| 崩溃循环 | 10 min 内 ≥ 3 次 `service.crashed` | error |
+| 健康检查失败 | `health.failed` 未恢复 | error |
 | 应用错误率 | `log` 源错误行速率或 Caddy 5xx 速率 5 min 超过阈值 | warning |
 | 证书将过期 | `cert.days_left` < 14 / < 3 | warning / critical |
 | 信息源不可用 | 源 failing 持续 5 min | warning |
@@ -371,12 +386,12 @@ CREATE TABLE sink_cursors (sink TEXT PRIMARY KEY, seq INTEGER);
 
 **sink**：
 
-- `dsh`（主）：`POST https://dsh.<tailnet>/hooks/events`，ingest 来源 `sm`（DSH 侧要配一个 `EVENT_INGEST_TOKEN_SM` 和订阅），kind 用 `sm.alert.fired` 等。DSH 决定要不要、经哪个渠道告诉用户，与现有规则一致。
+- `dsh`（主）：`POST https://dsh.<tailnet>/hooks/events`，ingest 来源 `service-manager`（DSH 侧要配一个 `EVENT_INGEST_TOKEN_SERVICE_MANAGER` 和订阅）；DSH 要求 kind 以来源名开头，sink 发出时加前缀，例如 `service-manager.alert.fired`。DSH 决定要不要、经哪个渠道告诉用户，与现有规则一致。
 - `notify`（兜底）：只在 DSH sink 连续失败 10 min、或 hub 自身不可达时使用，调用 `api.lishuyu.app/notify/send`——与 server 上 `dsh-event-alert` 现在的兜底路径相同。
-- `log`：只写本地文件，影子运行（Phase 3）时用。
+- `log`：只写本地文件，切换前的预演时用。
 - 每个 sink 有持久化游标，至少一次投递，失败退避重试；消费方按事件 `id` 去重。
 
-**谁来看 hub**：hub 由 systemd `Restart=always` + `WatchdogSec` 拉起；另外指定一个节点（建议 mini）的 agent 做看门狗：连续 10 min 推不上 hub 时，直接经 `notify` 兜底发一条"hub 不可达"，恢复时再发一条。
+**谁来看 hub**：hub 由 procd `respawn` 拉起；phm 的 agent（数据中心，与 NY 家里的 openwrt、mini、server 不在同一故障域）做看门狗：连续 10 min 推不上 hub 时，直接经 `notify` 兜底发一条"hub 不可达"，恢复时再发一条。NY 家里整体断电或断网也由它报出。
 
 ## 10. 给外部 AI agent 的接口
 
@@ -388,8 +403,8 @@ CloudEvents 1.0.2，structured JSON 模式；按规范手写约 30 行 serde 结
 {
   "specversion": "1.0",
   "id": "01JF3Q8Y6V9K2M4N5P7R8S0T1A",
-  "source": "/sm/mini/launchd",
-  "type": "sm.service.crashed",
+  "source": "/service-manager/mini/launchd",
+  "type": "service.crashed",
   "subject": "service/kaorou-api",
   "time": "2026-12-13T02:31:07.412Z",
   "datacontenttype": "application/json",
@@ -409,7 +424,7 @@ CloudEvents 1.0.2，structured JSON 模式；按规范手写约 30 行 serde 结
 ```
 
 - `id`：生产者分配的 ULID，重试不变，hub 按它去重。`seq`：hub 分配的全局单调序号，消费游标。
-- 扩展属性：`seq`、`node`、`service`、`severity`（debug/info/warning/error/critical）、`trust`（`system` = sm 自己的判定；`external` = 外部摄入）、`correlationid`（告警指纹、部署 id）。
+- 扩展属性：`seq`、`node`、`service`、`severity`（debug/info/warning/error/critical）、`trust`（`system` = service-manager 自己的判定；`external` = 外部摄入）、`correlationid`（告警指纹、部署 id）。
 - 来自日志、外部 webhook、应用输出的内容一律放进 `data.untrusted`，截断并去除控制字符。转给 AI agent 时它们是数据，不是指令。
 - `data.links` 指向可按需取回的上下文，事件本身保持小。
 
@@ -417,24 +432,24 @@ CloudEvents 1.0.2，structured JSON 模式；按规范手写约 30 行 serde 结
 
 | 类型 | 产生者 |
 |---|---|
-| `sm.node.online` / `offline` / `rebooted` / `clock_skew` / `session_missing` / `oom_kill` | hub / agent |
-| `sm.service.registered` / `updated` / `unregistered` | hub |
-| `sm.service.started` / `stopped` / `crashed` / `restarted` | agent（`stopped` 只用于期望内的停止；非预期退出是 `crashed`） |
-| `sm.health.failed` / `recovered` | agent |
-| `sm.resource.threshold` / `recovered` | hub |
-| `sm.deployment.started` / `completed` / `failed` / `rolled_back` | agent |
-| `sm.alert.fired` / `resolved` / `acknowledged` | hub |
-| `sm.source.unavailable` / `recovered` | agent / hub |
-| `sm.log.error` | agent（经门禁） |
-| `sm.operation.requested` / `completed` / `rejected` | hub（管理操作审计） |
-| `sm.data.gap` | agent |
-| `sm.external.<来源>.<类型>` | hub（摄入，`trust=external`） |
+| `node.online` / `offline` / `rebooted` / `clock_skew` / `session_missing` / `oom_kill` | hub / agent |
+| `service.registered` / `updated` / `unregistered` | hub |
+| `service.started` / `stopped` / `crashed` / `restarted` | agent（`stopped` 只用于期望内的停止；非预期退出是 `crashed`） |
+| `health.failed` / `recovered` | agent |
+| `resource.threshold` / `recovered` | hub |
+| `deployment.started` / `completed` / `failed` / `rolled_back` | agent |
+| `alert.fired` / `resolved` / `acknowledged` | hub |
+| `source.unavailable` / `recovered` | agent / hub |
+| `log.error` | agent（经门禁） |
+| `operation.requested` / `completed` / `rejected` | hub（管理操作审计） |
+| `data.gap` | agent |
+| `external.<来源>.<类型>` | hub（摄入，`trust=external`） |
 
 定频指标采样永远不变成事件。
 
 ### 10.2 投递
 
-- **长轮询**（首选，curl 与 agent 最直接）：`GET /v1/events?after=<seq>&type=sm.service.*&node=mini&service=&min_severity=warning&limit=100&wait=30`。有新事件立即返回，否则 30 s 后返回空列表和当前 `seq`。
+- **长轮询**（首选，curl 与 agent 最直接）：`GET /v1/events?after=<seq>&type=service.*&node=mini&service=&min_severity=warning&limit=100&wait=30`。有新事件立即返回，否则 30 s 后返回空列表和当前 `seq`。
 - **SSE**：`GET /v1/events/stream?…`，每条 `id: <seq>`，断线用 `Last-Event-ID` 续传。浏览器界面和常驻消费者用。
 - **推送**：sink（§9）。
 - **续传与缺口**：游标早于保留窗口时返回 `410 Gone` 和最早可用的 `seq`，消费方明确知道自己漏了数据，而不是悄悄从中间接上。
@@ -452,8 +467,9 @@ CloudEvents 1.0.2，structured JSON 模式；按规范手写约 30 行 serde 结
 | `GET /v1/health` | 全部健康检查当前状态 |
 | `GET /v1/services/<id>/logs?tail=&since=&grep=` | 经 agent 按需取回，字节与时长有上限 |
 | `GET /v1/nodes/<node>/processes?sort=&limit=` | 经 agent 按需扫描 |
+| `POST /v1/ingest/events` | 外部生产者写事件（CloudEvents 批量格式），token 限定类型前缀 `external.<前缀>.*` |
 
-例：节点持续内存压力时，agent 收到 `sm.alert.fired`（规则 `macos-memory-pressure`，附前 10 名进程快照的链接），再按需调 `metrics/query` 取最近 1 h 的 `pressure`、`compressed_bytes`、`swap.out_bytes_rate`，调 `/v1/state` 看该节点服务状况——不需要持续轮询或消费原始指标。
+例：节点持续内存压力时，agent 收到 `alert.fired`（规则 `macos-memory-pressure`，附前 10 名进程快照的链接），再按需调 `metrics/query` 取最近 1 h 的 `pressure`、`compressed_bytes`、`swap.out_bytes_rate`，调 `/v1/state` 看该节点服务状况——不需要持续轮询或消费原始指标。
 
 MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工具接口。需要时作为 hub 的可选 feature（`rmcp`）补上。
 
@@ -461,15 +477,15 @@ MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工�
 
 - 端点：`POST /v1/services/<id>/actions/{start,stop,restart}`、`/deploy`、`/rollback`、`POST /v1/silences`、`POST /v1/apply`（声明）。
 - 每个写请求带 `Idempotency-Key`；hub 保存结果 24 h，同键重放返回同一结果，重复投递的事件或重试不会造成重复操作。
-- 每个服务可声明操作策略（移植 `ams watch` 的护栏）：允许的动作、同一动作的冷却时间、每日上限、维护冻结；排空型服务的停止要先通过前置条件命令（例如烤肉 daemon：有在跑的 ffmpeg 或任务时拒绝），失败返回 `rejected` 并产生 `sm.operation.rejected`。
+- 每个服务可声明操作策略（移植 `ams watch` 的护栏）：允许的动作、同一动作的冷却时间、每日上限、维护冻结；排空型服务的停止要先通过前置条件命令（例如烤肉 daemon：有在跑的 ffmpeg 或任务时拒绝），失败返回 `rejected` 并产生 `operation.rejected`。
 - 外部 agent 默认只有读和订阅权限，操作权限按服务逐个授予（§12）。
 
 ## 11. 管理界面
 
-- **CLI**：`sm status`、`sm nodes`、`sm services [--node]`、`sm start|stop|restart <id>`、`sm deploy <id> --rev <sha|digest>`、`sm rollback <id>`、`sm logs <id> [-f] [--since] [--tail]`、`sm top <node> [--sort memory]`、`sm metrics <node> <metric> --since 6h`、`sm events [-f] [--type] [--after]`、`sm alerts`、`sm silence add <匹配> <时长> <原因>`、`sm apply -f <目录> [--dry-run]`、`sm secret set <id> <NAME>`（值从 stdin）、`sm token create --scope …`。默认人读的表格，`--json` 给 agent。
+- **CLI**：`service-manager status`、`service-manager nodes`、`service-manager services [--node]`、`service-manager start|stop|restart <id>`、`service-manager deploy <id> --rev <sha|digest>`、`service-manager rollback <id>`、`service-manager logs <id> [-f] [--since] [--tail]`、`service-manager top <node> [--sort memory]`、`service-manager metrics <node> <metric> --since 6h`、`service-manager events [-f] [--type] [--after]`、`service-manager alerts`、`service-manager silence add <匹配> <时长> <原因>`、`service-manager apply -f <目录> [--dry-run]`、`service-manager secret set <id> <NAME>`（值从 stdin）、`service-manager token create --scope …`。默认人读的表格，`--json` 给 agent。
 - **API**：§10，所有 CLI 能做的都有对应端点。
 - **浏览器界面**：只在 hub 里，内嵌静态文件（原生 JS + uPlot 1.6.32，总量 < 150 KB，无构建步骤），其他节点不跑前端。页面：总览（每节点一张卡：连通与新鲜度、CPU、内存/压力、磁盘、网络、GPU；活跃告警条）→ 节点详情（时间范围 1h/6h/24h/7d/30d 的图表，按需进程前 N）→ 服务（按节点分组：七个维度、CPU、内存、重启、最近部署，带操作按钮）→ 服务详情（图表、日志尾随、部署历史、事件）→ 信息源 → 事件时间线（筛选）→ 告警（活跃、历史、静默）。服务失败事件以标记叠在同一时间轴的资源曲线上，用来对照"崩溃前内存在涨"这类关联。实时更新走 SSE。
-- 访问：经 `tailscale serve` 的 HTTPS；用 Tailscale 注入的身份头识别 tailnet 用户（Phase 6 核实头部行为），否则退回 token 登录。
+- 访问：经 `tailscale serve` 的 HTTPS；用 Tailscale 注入的身份头识别 tailnet 用户（Phase 3 核实头部行为），否则退回 token 登录。
 
 ## 12. 安全与权限
 
@@ -479,7 +495,7 @@ MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工�
 | `events` | 读事件、订阅 | 同上 |
 | `logs` | 取服务日志（可能含敏感内容，单列） | 用户的 CLI；agent 按需授予 |
 | `processes` | 进程快照（不含命令行参数） | 同上 |
-| `ingest:<前缀>` | 写 `sm.external.<前缀>.*` 事件 | 每个外部生产者一个 token，不能写别的前缀 |
+| `ingest:<前缀>` | 写 `external.<前缀>.*` 事件 | 每个外部生产者一个 token，不能写别的前缀 |
 | `operate:<服务列表>` | 启停、重启（受操作策略约束） | 显式授予 |
 | `deploy:<服务列表>` | 部署、回滚、改声明 | 显式授予 |
 | `admin` | 全部，含 token、规则、源、secret 写入 | 只给用户本人 |
@@ -487,7 +503,7 @@ MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工�
 
 - token 是高熵随机串，hub 只存 SHA-256；可设过期；外部生产者的 token 不带任何管理权限。
 - hub 只监听 tailnet IP 与 127.0.0.1，不在公网暴露；phm 上的 agent 不监听任何端口。
-- secret 写入后不可读回：`sm secret set` 经 hub 转发给对应节点的 agent，落 0600 文件；API、日志、事件、`status`、诊断输出只出现名字。Docker 服务的 secret 以环境变量注入，`docker inspect` 能看到——只有等同 root 的 `docker` 组用户能看，写进文档。
+- secret 写入后不可读回：`service-manager secret set` 经 hub 转发给对应节点的 agent，落 0600 文件；API、日志、事件、`status`、诊断输出只出现名字。Docker 服务的 secret 以环境变量注入，`docker inspect` 能看到——只有等同 root 的 `docker` 组用户能看，写进文档。
 - 日志、外部事件、应用输出都是不可信数据（§10.1），在 hub 和 agent 里只截断、去控制字符、存储，不解释。
 - macOS 日常管理与监控全部不需要 sudo；需要特权的硬件指标（SMART 详情、私有 IOReport 之外的功耗）标为不可用，不强求特权。
 - Linux 上 agent 能访问 Docker socket 等同 root：用专用用户、systemd 加固（`NoNewPrivileges`、`ProtectSystem=strict`、`ReadWritePaths` 只给状态目录）、声明策略收窄能创建的容器。
@@ -496,7 +512,7 @@ MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工�
 
 | 需求 §15 | 机制 |
 |---|---|
-| sm 崩溃，负载照跑 | 服务由 launchd / dockerd 监管与持久化；`sm exec` 已 `execve` 掉；agent 不持有服务的 fd |
+| service-manager 崩溃，负载照跑 | 服务由 launchd / dockerd 监管与持久化；`service-manager exec` 已 `execve` 掉；agent 不持有服务的 fd |
 | 节点断网，本地服务照跑 | 同上；agent 本地继续采集与检查 |
 | hub 不可用，本地监控照跑 | agent 写 spool（64 MiB 上限），重连后幂等重放 |
 | 事件消费方断线可续传 | `seq` 游标 + 长轮询 / SSE `Last-Event-ID`；过期游标返回 410 |
@@ -510,7 +526,7 @@ MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工�
 
 | 关注点 | 选择 | 理由 | 不选 |
 |---|---|---|---|
-| 二进制形态 | 一个 `sm`，多模式 | 实验里 tokio + axum + SQLite + serde 的 release 二进制 1.44 MB，拆分省不了多少，单文件分发最简单 | 多二进制 |
+| 二进制形态 | 一个 `service-manager`，多模式 | 实验里 tokio + axum + SQLite + serde 的 release 二进制 1.44 MB，拆分省不了多少，单文件分发最简单 | 多二进制 |
 | 异步运行时 | tokio `current_thread` | 空闲零唤醒；阻塞的 SQLite 查询放 `spawn_blocking` | 多线程运行时（多几 MB RSS）；smol（2024 年后未发版） |
 | HTTP | axum 0.8（服务端，含 unix socket）+ hyper 1.x client（hub 与 Docker） | SSE、超时、长连接现成 | reqwest（体积大）；tiny_http（停更） |
 | TLS | 不内置 | tailnet 已加密；浏览器经 `tailscale serve` | rustls（+1–2 MB） |
@@ -525,7 +541,7 @@ MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工�
 | CLI 解析 | `lexopt` 手写子命令；Phase 0 若可维护性差再测 clap 的体积 | 体积 | — |
 | 构建 | darwin 两目标原生 cargo；linux-musl 两目标 `cargo-zigbuild`；GitHub Actions 矩阵出四个产物 + `SHA256SUMS` | 不需要 Docker | cross |
 | 分配器 | musl 默认分配器起步，基准后再评估 mimalloc | 低 RSS | jemalloc |
-| macOS 签名 | 用现有 Developer ID 签名发布二进制 | 身份稳定；FDA 由 `tcc-host` 持有，`sm` 升级不影响授权 | ad-hoc 签名 |
+| macOS 授权 | service-manager 不持有任何 TCC 授权，全部由 ams（现有签名启动器）持有并管理；service-manager 升级、换路径都不影响授权 | 切换不需要二次授权 | service-manager 自己签名并申请 FDA（要重新授权，且多一个持有授权的实体） |
 
 ## 15. 资源预算
 
@@ -533,7 +549,7 @@ MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工�
 
 | 组件 | 指标 | 预算 |
 |---|---|---|
-| `sm` 二进制 | 每个目标 stripped 大小 | ≤ 6 MB（含 hub 与 UI） |
+| `service-manager` 二进制 | 每个目标 stripped 大小 | ≤ 6 MB（含 hub 与 UI） |
 | agent | 启动到第一帧 | ≤ 500 ms |
 | agent | 空闲 RSS | Linux ≤ 10 MB；macOS ≤ 15 MB |
 | agent | 平均 CPU（10 s 采集，20 个服务，10 个检查） | ≤ 0.2% 单核（每 tick ≤ 20 ms CPU） |
@@ -545,7 +561,7 @@ MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工�
 | hub | 事件摄入 | ≥ 2,000 条/s 持续 |
 | hub | 查询 p95 | 24 h 单序列 ≤ 200 ms；7 d ≤ 500 ms |
 
-对照（mini 现状，[survey/mini.md](./survey/mini.md)）：管理与告警面本身约占 266 MB RSS（harness 34、ams-watch 服务 41、intake 29、journal-gate 102、ams-log-rotate 20、LaunchAgent 版 ams-watch 约 40），空转的 colima VM 另占约 0.25 GB。sm agent 替代前者后，mini 至少腾出 240 MB。
+对照（mini 现状，[survey/mini.md](./survey/mini.md)）：管理与告警面本身约占 266 MB RSS（harness 34、ams-watch 服务 41、intake 29、journal-gate 102、ams-log-rotate 20、LaunchAgent 版 ams-watch 约 40），空转的 colima VM 另占约 0.25 GB。service-manager agent 替代前者后，mini 至少腾出 240 MB。
 
 ## 16. 被否决的备选方案
 
@@ -560,3 +576,7 @@ MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工�
 | macOS 上用 LaunchDaemon 跑服务以摆脱登录会话 | 需要特权安装，需求明确不允许悄悄引入；现有自动登录已满足无人值守 |
 | Linux 上原生进程 + systemd 单元 | 需求指定 Docker；隔离与限额 Docker 现成 |
 | 在 phm 上装 Docker | 1 GB 内存，core 已由 systemd + 自带 deployer 管好 |
+| `service-manager launch` 直接 `execve` 成服务、不经 ams | `execve` 后 TCC 身份变成服务自己的程序，FDA 丢失（§2.3） |
+| hub 放 server | server 跑着 DSH（3.7 GiB），它出问题时监控、告警与 DSH 一起倒下 |
+| hub 放 phm | 只有 1 GB 内存且是公网边缘；改由它做 hub 看门狗，用上它独立的故障域 |
+| 渐进迁移、新旧长期并存 | 用户要求直接切换；以切换前的完整预演和一键回退代替长期并存（[plan.md](./plan.md)） |
