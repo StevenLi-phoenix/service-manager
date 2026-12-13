@@ -8,11 +8,42 @@ service-manager — launchd/Docker service manager with a metrics, events and al
 USAGE:
     service-manager <command> [options]
 
-COMMANDS:
+COMMANDS (hub; every one takes --json, --hub URL, --timeout S):
+    state                       Global summary as JSON (start here)
+    status                      Nodes, services and active alerts as tables
+    nodes                       Nodes: connectivity, freshness, agent version
+    services [--node N]         Services: desired, runtime state, health, restarts
+    start|stop|restart <id>     Operate a service (token scope operate:<id>)
+    logs <id> [--tail N] [--since 30m] [--grep RE]
+    events [-f] [--after SEQ] [--type T] [--node N] [--service S] [--min-severity L] [--limit N]
+                                -f follows (long poll), resumes after the last printed seq;
+                                a 410 restarts from the latest seq with a notice
+                                (--json: {\"notice\":\"cursor_expired\",...} line on stdout)
+    alerts [--state firing]     Alerts; `ack <fingerprint>` acknowledges one
+    silence add <node=..,service=..,rule=..> <30m> <reason> | silence list | silence rm <id>
+    apply -f <file|dir> [--dry-run]
+                                Send declarations (TOML/JSON), validated locally first
+    rm <id>                     Remove a service declaration (the agent unloads it)
+    secret set <id> <NAME>      Value from stdin only, never argv
+    secret check <id> [--local [--decl FILE]]
+    metrics <node> <series> [--since 6h] [--step 5m] | metrics <node> --catalog
+    processes <node> [--sort memory|cpu] [--limit N]
+    doctor [--offline]          Local checks: binary, signature, FDA, agent, token, hub, clock
+
+COMMANDS (local):
+    import-ams [--ams-state ~/srv/.ams] [--out DIR] [--node mini] [--copy-secrets]
+                                AMS declarations → service-manager declarations + parity report
+    cutover-from-ams [--dry-run] [--only ID,..] [--rollback] [--offline] [--decls DIR]
+                     [--gate-timeout S] [--skip-check codesign|fda|agent|ports]
+                                Move mini's services from AMS to launchd (journal: <state>/cutover.json)
     version [--json]            Print version, target and build info
     launch <id> [--print]       Run service <id> as a child (macOS launchd jobs use this)
     help                        Show this help
 
+Hub URL: --hub, SERVICE_MANAGER_HUB, or `hub = \"http://<host>:8790\"` in <state>/cli.toml.
+Token: SERVICE_MANAGER_TOKEN or <state>/cli-token (0600).
+Exit codes: 0 ok, 1 operation failed, 2 usage/configuration, 3 hub unreachable.
+With --json, errors are {\"ok\":false,\"error\":{kind,message,hint,status}} on stdout.
 Developer commands for the Phase 0 experiments live under `service-manager dev`.
 Environment: SERVICE_MANAGER_LOG=error|warn|info|debug, SERVICE_MANAGER_STATE_DIR=<dir>.
 ";
