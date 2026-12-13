@@ -287,7 +287,7 @@ fn secrets_file_then_env() {
     let fx = fixture("secret");
     assert_eq!(read_secret(&fx.state, DSH_TOKEN).as_deref(), Some(DSH_TOK), "file, trimmed");
     assert_eq!(read_secret(&fx.state, "SM_TEST_SURELY_UNSET_TOKEN"), None);
-    assert_eq!(read_secret(&fx.state, "PATH").is_some(), true, "falls back to the environment");
+    assert!(read_secret(&fx.state, "PATH").is_some(), "falls back to the environment");
 }
 
 #[test]
