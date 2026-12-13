@@ -4,15 +4,14 @@
 
 ## 1. 总览
 
-一个 Rust 二进制 `service-manager`，四种运行方式；macOS 上另有一个已存在的实体 **ams**，只做 TCC/FDA host：
+一个 Rust 二进制 `service-manager`，四种运行方式。在 macOS 上它本身就是 TCC/FDA host：授权只授给它一次，它启动的服务全部继承。
 
 | 组件 | 跑在哪 | 职责 |
 |---|---|---|
-| `service-manager agent` | 每个节点一个（mini 是经 ams 启动的 LaunchAgent，Linux 是 systemd 单元，OpenWrt 是 procd 服务） | 采集节点与服务指标、运行本地信息源和健康检查、观察运行时事件、把服务声明落到 launchd 或 Docker、断线时本地缓冲 |
+| `service-manager agent` | 每个节点一个（mini 是 LaunchAgent，Linux 是 systemd 单元，OpenWrt 是 procd 服务） | 采集节点与服务指标、运行本地信息源和健康检查、观察运行时事件、把服务声明落到 launchd 或 Docker、断线时本地缓冲 |
 | `service-manager hub` | 一个，放 NY 的 OpenWrt 路由器 `openwrt`（procd） | 节点清单、指标历史存储与查询、事件日志与订阅、确定性告警、通知 sink、管理 API、浏览器界面 |
 | `service-manager`（CLI） | 任何能连 hub 的机器 | 人和 AI agent 用的命令行，调用 hub API；`--local` 直接问本机 agent |
-| `service-manager launch <id>` | macOS，由 ams 拉起 | 服务的启动垫片：读声明和 secret、设好环境、`execve` 成真正的服务进程 |
-| ams（TCC/FDA host） | macOS，现有的签名启动器 `~/srv/.local/libexec/ams-fda-launcher/ams-fda-launcher`（tcc-host） | 持有并管理全部 FDA/TCC 授权与 allowlist；每个托管服务和 agent 都经它启动，继承授权，不需要二次授权 |
+| `service-manager launch <id>` | macOS，每个服务的 LaunchAgent 直接拉起它 | 服务的父进程兼授权宿主：读声明和 secret、设好环境、启动真正的服务作为子进程、转发信号、以子进程状态退出；服务继承 service-manager 的 TCC 授权 |
 
 ```
                        Claude Code / DSH / 浏览器（tailnet 内）
@@ -24,16 +23,17 @@
    agent 主动连 hub：POST 批次（指标帧 + 事件），GET 长轮询取命令；phm 的 agent 兼做 hub 看门狗
    ┌──────────┴──────────┐ ┌─────────┴──────────┐ ┌─────────┴──────────┐
    │ mini                │ │ server             │ │ phm                │
-   │ agent（经 ams 启动）  │ │ agent（systemd）    │ │ agent（systemd）    │
+   │ agent（LaunchAgent） │ │ agent（systemd）    │ │ agent（systemd）    │
    │ runtime: launchd    │ │ runtime: docker    │ │ 只做信息源：          │
    │ 源：系统、launchd、    │ │ 源：系统、docker 事件、│ │ systemd 单元、Caddy  │
    │ 日志、HTTP、tailscale │ │ cgroup、HTTP        │ │ 日志、证书、corectl   │
    └──────────┬──────────┘ └─────────┬──────────┘ └────────────────────┘
-   launchd ── ams ── 服务进程          dockerd ── 容器
+   launchd ── service-manager launch ── 服务   dockerd ── 容器
 ```
 
 核心立场：
 
+- **像不花哨的 k8s。** 声明式：每个服务写明部署到哪个节点，任何节点都能部署（mini 用 launchd，Linux 节点用 Docker）；换节点就是改声明。不做自动调度、不做跨节点迁移、不做自动修复——修复留给 DSH 经 API 来做，service-manager 只把状态变化作为事件交出去。
 - **管理层不做进程监管。** 服务的拉起、重启、退出码、资源限额由 launchd 或 dockerd 负责；服务定义也由它们持久化（plist 文件、带重启策略的容器）。`service-manager` 任何部分崩溃，服务照跑；重启后靠 launchd / dockerd 自己回来。
 - **指标、事件、告警分开。** 指标是定频采样，存成有界的时间序列；事件是状态变化，带稳定 ID 和全局游标；告警是规则对指标和事件的确定性判定，带生命周期和通知策略。
 - **集中存储与告警，本地采集与检查。** 采集、健康检查、日志门禁在节点本地进行，断线期间照常；历史、规则、通知在 hub 一处。
@@ -59,16 +59,17 @@
 - 声明存储：服务、信息源、规则、sink 的期望状态带修订历史，下发给对应 agent。
 - 浏览器界面：内嵌静态页面（§11）。
 
-### 2.3 ams：TCC/FDA host（仅 macOS）
+### 2.3 TCC/FDA：service-manager 自己是授权宿主（仅 macOS）
 
-所有 FDA/TCC 授权都由 ams 这个实体持有：它就是现在 AMS 用的签名启动器（tcc-host，Developer ID `88U7V98QAC`，签名 identifier `tcc-host`），完全磁盘访问授权在它的路径上。service-manager 自己不申请、不持有任何 TCC 授权，切换时也不需要二次授权。
+FDA 等 TCC 授权只授给 `service-manager` 这一个二进制，一次；它启动的服务、agent 跑的检查和构建命令全部继承，不需要逐个授权。现在 AMS 用的独立启动器 tcc-host（`ams-fda-launcher`）在切换后退役，不再多一层。
 
-- **启动链**：LaunchAgent 的 `ProgramArguments = [<ams 启动器>, run, service-manager.<id>]` → ams 按 allowlist 启动 `service-manager launch <id>` 作为自己的子进程，并留在父进程位置转发信号、以子进程状态退出 → `service-manager launch` 读 agent 落盘的 `launch.json`（argv、workdir、env，0600）和该服务的 secret 文件（0600），清空继承的环境、设好声明的环境、`chdir`，再 `execve` 成真正的服务。TCC 的"责任进程"是 ams，服务因此继承 ams 的授权。
-- **为什么 ams 留在父进程位置**：launchd 直接拉起的进程自己就是责任进程，`execve` 之后身份变成被执行的程序（多半是未签名的 Python），授权随之丢失；ams 的设计正是一直做父进程（[research/macos.md §10](./research/macos.md)）。
-- **launchd 仍是监管者**：ams 不重启、不读日志（服务的 stdout/stderr 直接继承 launchd 打开的日志文件）。ams 被杀时，launchd 按默认行为（`AbandonProcessGroup = false`）清掉同一进程组里的服务，再按 `KeepAlive` 整体拉起，不会留下孤儿抢端口。每个服务多一个 ams 进程，实测 RSS 1–8 MB，Phase 0 测 footprint。
-- **授权信息由 ams 管理**：需要的信息是 ams 的 allowlist（`~/srv/.config/tcc-host/allow.json`，每条 `exe`/`args`/`cwd`）。service-manager 只为自己的服务登记以 `service-manager.` 开头的条目（`exe` = `service-manager` 二进制，`args = [launch, <id>]`），原子写入，不碰其他条目，写完用 ams 的 `check <service>` 校验。ams 二进制本身不改、不重签，授权保持不变。
-- **默认全部经 ams**：现在 16 个服务都在 ams 下运行、都继承 FDA，切换后保持一致，避免某个服务因为少了授权在切换当晚出错。不需要任何授权的服务以后可以逐个改为直接启动 `service-manager launch`。agent 自己也经 ams 启动，所以它跑的 `command` 检查、构建命令同样有授权。
-- 新增一种 TCC 权限（例如辅助功能、屏幕录制）时，只授给 ams 一次，所有服务即可继承。
+- **启动链**：服务的 LaunchAgent `ProgramArguments = [~/srv/bin/service-manager, launch, <id>]`。`launch` 读 agent 落盘的 `launch.json`（argv、workdir、env，0600）和该服务的 secret 文件（0600），清空继承的环境、设好声明的环境，`posix_spawn` 真正的服务作为子进程（同一进程组），然后留在父进程位置：转发 SIGTERM/SIGINT/SIGHUP，以子进程的退出状态退出。TCC 的"责任进程"是 `service-manager`，服务因此继承它的授权。
+- **为什么要留在父进程位置**：launchd 直接拉起的进程自己就是责任进程，若 `execve` 成服务程序（多半是未签名的 Python），身份就变成那个程序，授权随之丢失（[research/macos.md §10](./research/macos.md)）。
+- **launchd 仍是监管者**：`launch` 不重启、不读日志（服务的 stdout/stderr 直接继承 launchd 打开的日志文件）。`launch` 被杀时，launchd 按默认行为（`AbandonProcessGroup = false`）清掉同一进程组里的服务，再按 `KeepAlive` 整体拉起，不留孤儿抢端口。`launch` 不初始化异步运行时，每个约 1 MB footprint，Phase 0 实测。
+- **agent 自己**：`service-manager agent` 由 launchd 直接拉起，本身就是责任进程，同样有授权。
+- **授权只给一次、升级不掉**：二进制用 Developer ID（`88U7V98QAC`，本机钥匙串里有该身份）签名，固定 signing identifier（`app.lishuyu.service-manager`）和固定安装路径 `~/srv/bin/service-manager`。TCC 按路径加签名要求匹配，换新版本（同身份签名、同路径原子替换）不需要重新授权——Phase 0 实测确认。安装时由用户在"系统设置 → 隐私与安全性"里给它授一次 FDA（以及以后需要的其他权限）。
+- **授权状态由 service-manager 自己管理**：服务声明里写它需要的权限（例如 `tcc = ["fda"]`）；agent 启动时检测本机实际拿到了哪些（用一次不读内容的 `open` 探测受保护路径），作为节点能力上报。声明需要而本机没有时，产生 `node.tcc_missing` 事件，`service-manager doctor` 给出缺哪一项、去哪里授。
+- **安全边界**：`launch` 只启动 agent 写进自己状态目录（0700）的服务；能写这个目录就等于能借用 FDA，这一点与现在 tcc-host 的 allowlist 相同。
 
 ## 3. 资源模型
 
@@ -166,7 +167,7 @@ trait Runtime {
 
 | 声明字段 | plist 键 | 说明 |
 |---|---|---|
-| `exec.argv` 等 | `ProgramArguments = [<ams 启动器>, run, service-manager.<id>]`，并在 ams 的 allowlist 登记 `service-manager.<id>` → `service-manager launch <id>`（§2.3） | argv、env、secret 不进 plist |
+| `exec.argv` 等 | `ProgramArguments = [~/srv/bin/service-manager, launch, <id>]`（§2.3） | argv、env、secret 不进 plist |
 | `launchd.restart = always / on-failure / never` | `KeepAlive = true` / `{SuccessfulExit = false, Crashed = true}` / `false` | |
 | `launchd.throttle_s` | `ThrottleInterval` | 默认 10 s |
 | `launchd.stop_timeout_s` | `ExitTimeOut` | `kaorou-daemon` 这类排空型服务设 14400 |
@@ -182,7 +183,7 @@ trait Runtime {
 | 停止（期望状态 stopped） | `launchctl disable`（持久化到 launchd 的覆盖库，重启后仍停）→ `launchctl bootout` |
 | 重启 | `launchctl kill SIGTERM gui/$UID/<label>`，等 kqueue 收到退出，KeepAlive 拉起新进程；排空型服务先过前置条件检查（§10.4） |
 | 更新声明 | plist 有变化才 `bootout` + `bootstrap`；只改 argv/env/secret 时 plist 不变，重启即可（`service-manager launch` 每次启动都重读 `launch.json`） |
-| 注销 | `bootout`，删 plist 与 ams allowlist 里的对应条目，保留日志 |
+| 注销 | `bootout`，删 plist 与 `launch.json`，保留日志 |
 
 `launchctl kickstart -k` 发 SIGKILL 还是 SIGTERM、`ExitTimeOut` 在 `kill` 路径是否生效，Phase 0 用测试标签实测后再定（[plan.md](./plan.md) 的 Phase 0）。
 
@@ -194,7 +195,7 @@ trait Runtime {
 
 **其他约束**：macOS 13+ 每新增一个 LaunchAgent 会弹一次"已添加后台项目"通知并列入"登录项与扩展"，用户在那里关掉的作业会静默加载失败——agent 检测到并报告。plist 必须属当前用户且不可被组/其他人写。
 
-**未托管的 launchd 作业**（chrome-cookie-proxy、claude-rc-launcher、handshake-jobs 等）可以只登记为"观察对象"：`launchd` 源按 label 观察状态、退出码与重启次数，service-manager 不改它们。
+**还没纳入托管的 launchd 作业**（chrome-cookie-proxy、claude-rc-launcher、handshake-jobs 等）先登记为观察对象：`launchd` 源按 label 观察状态、退出码与重启次数。它们以后逐个改成 service-manager 的声明；chrome-cookie-proxy 自己持有用户的 FDA 与钥匙串访问，纳入前要确认改由 service-manager 启动后钥匙串访问仍然可用。
 
 ### 5.3 Linux：Docker
 
@@ -204,14 +205,13 @@ trait Runtime {
 - **部署**：pull `image@sha256:…` 并核对 `RepoDigests` → 停旧容器 → 改名为 `service-manager-<id>.prev` → 创建并启动新容器 → 健康门禁 → 成功删旧容器（保留旧镜像）；失败停新、改回、启动旧，产生 `deployment.failed` 与回滚事件。单节点非 HA，切换期间有短暂中断，这是声明过的取舍。
 - **事件**：一条 `GET /events?filters=type=container` 长连接作为触发器。dockerd 只在内存里保留最近 256 条事件、重启即清空，所以真相以对账为准：重连后与每 60 s 列出并 inspect 带标签的容器，对比 `StartedAt`、`FinishedAt`、`ExitCode`、`OOMKilled`、`RestartCount`、`Health`，补出错过的事件。
 - **指标**：直接读 cgroup v2（路径取自 `/proc/<pid>/cgroup`），网络读 `/proc/<pid>/net/dev`。server 上已验证 `docker` 组用户不经 sudo 可读。
-- **compose 项目**：DSH 这类自带部署流程的 compose 项目只作为观察对象（按 `com.docker.compose.project` 标签归组），service-manager 不对其做生命周期操作。
+- **compose 项目**：多容器项目（DSH 的 `dsh-event`：dsh-event、searxng、disk-watch）以 compose 文件为声明主体，后端是 `docker compose -p <project> up -d --wait` / `stop` / `restart`；生命周期、健康、指标、事件和单容器服务一样。项目自带的部署流程（DSH 的 `upgrade.sh request <sha>`：免构建 / 热替换插件 / 重启三条通路、重启前等回合、重启后续跑）作为声明里的 `deploy.command` 由 service-manager 调用，停止前的排空作为 `stop.pre` 命令。compose 文件同样过声明策略；超出策略的项（DSH 的自定义 seccomp、GPU 设备直通）在声明里显式列为例外，只有 `admin` 能批准。纳入时间见 plan 的 Phase 2。
 - **agent 身份**：系统用户 `service-manager`，附加 `docker` 组。能访问 rootful Docker socket 等同 root，这一点写进文档；收敛靠上面的声明策略和 hub 侧的权限范围。
 
-### 5.4 只做信息源的节点（phm、openwrt）
+### 5.4 phm 与 openwrt
 
-phm 没有 Docker、内存只有 961 MiB，平台 core 由 systemd 和它自己的 deployer/corectl 管理。service-manager 在 phm 上不托管任何服务，agent 只运行信息源：系统指标、`systemd` 单元观察（core、caddy、tailscaled、tinyproxy）、Caddy JSON 访问日志（按站点统计请求与 5xx）、证书到期、公网端点 HTTP 检查、`corectl status` 的插件状态变化。agent 以系统用户 `service-manager` 运行，附加读日志所需的组（`systemd-journal`，Caddy 日志目录的属组 Phase 1 核实）。
-
-openwrt 上同样跑一个 agent（procd），只做信息源：系统指标、procd 服务观察（`ubus call service list` 给出实例与 PID，例如 llmgateway）、Tailscale 状态。OpenWrt 的服务由 procd 监管，service-manager 不托管。
+- **openwrt**：agent 由 procd 拉起。托管负载按需求默认走 Docker（OpenWrt 自带 `dockerd`，目前未运行；data-root 放 USB 盘，内置 eMMC 只剩几百 MB）。现在由 procd 跑的服务（正在部署的 llmgateway）先作为观察对象（`ubus call service list` 给出实例与 PID），之后改成 service-manager 的声明。若实测 dockerd + containerd 在 N1 上的常驻开销不可接受，再为 OpenWrt 加一个 procd 运行时——这是需求允许的"有具体理由才加原生后端"的情形，Phase 0 先测。
+- **phm**：怎么用还没定。默认先只跑信息源：系统指标、`systemd` 单元观察（core、caddy、tailscaled、tinyproxy）、Caddy JSON 访问日志（按站点统计请求与 5xx）、证书到期、公网端点 HTTP 检查、`corectl status` 的插件状态变化。phm 没有 Docker、内存只有 961 MiB，平台 core 由 systemd 和它自己的 deployer/corectl 管理。agent 以系统用户 `service-manager` 运行，附加读日志所需的组（`systemd-journal`，Caddy 日志目录的属组 Phase 1 核实）。
 
 ## 6. 系统监控与指标
 
@@ -332,7 +332,7 @@ CREATE TABLE sink_cursors (sink TEXT PRIMARY KEY, seq INTEGER);
 | `log` | 任意 agent | 尾随服务日志（文件或 Docker 日志），分级、按原因签名，经门禁产生 `log.error`；每服务错误行速率指标 |
 | `cert` | 任意 agent | 按 SNI 连 TLS 端点，`cert.days_left{name}` 指标 |
 | `caddy` | phm | Caddy JSON 访问日志 → 每站点请求速率、按状态类的速率 |
-| `tailscale` | 每个 agent | 本机与对端在线状态；节点声明的 Tailscale Services（如 `svc:bili`）缺失时重新广播（替代 ams-watch 的 `advertise_tailscale`，属于声明状态的对账） |
+| `tailscale` | 每个 agent | 本机与对端在线状态；节点应广播的 Tailscale Services（如 `svc:bili`）缺失时产生 `node.tailscale_service_missing` 事件 |
 | `prometheus` | 任意 agent | 抓取文本格式端点里白名单内的序列 |
 | `webhook` | hub | 外部生产者推送事件（应用业务事件、UptimeFlare 等），按 token 限定类型前缀 |
 | `escalate` | hub | 兼容 `warn` 的 `POST /escalate`，转成 `external.warn` 事件；Windows laptop、n8 等不跑 agent 的机器继续用 |
@@ -344,7 +344,7 @@ CREATE TABLE sink_cursors (sink TEXT PRIMARY KEY, seq INTEGER);
 - 种类：`http`（期望状态码范围）、`tcp`、`command`（argv，退出 0 为健康，输出截断）、`launchd`/`docker` 运行状态、容器自带 healthcheck。
 - 参数：`interval_s`、`timeout_s`、`failure_threshold`（连续失败次数）、`recovery_threshold`（连续成功次数）、`start_grace_s`（启动或部署后这段时间内失败不计）。
 - 状态机：unknown → starting（宽限期）→ healthy ⇄ unhealthy。只在跨过阈值时产生 `health.failed` / `health.recovered`。
-- `on_unhealthy = "restart"`（每服务可选，默认不开）：进程在跑但持续不健康时由 agent 重启它，受与 §10.4 相同的护栏约束（冷却 30 min、每服务每天 3 次、全节点每小时 4 次、维护冻结）。用来保持 ams-watch 现在对 orm-tile-cache、openwrt-dsh-watch 的自动重启行为；崩溃后的重启仍由 launchd 负责。
+- 不健康时不自动重启：进程在跑但持续不健康，只产生 `health.failed` 事件（带最近一次失败的详情和相关链接），由 DSH 决定是否经 API 重启。崩溃后的重启仍由 launchd / Docker 负责。
 - 检查在服务所在节点本地运行，断线期间照常；结果随事件进 spool。
 - 一个检查自身出错（DNS 失败、命令不存在）是源的故障，与"被检查对象不健康"分开报告。
 
@@ -449,7 +449,7 @@ CloudEvents 1.0.2，structured JSON 模式；按规范手写约 30 行 serde 结
 
 ### 10.2 投递
 
-- **长轮询**（首选，curl 与 agent 最直接）：`GET /v1/events?after=<seq>&type=service.*&node=mini&service=&min_severity=warning&limit=100&wait=30`。有新事件立即返回，否则 30 s 后返回空列表和当前 `seq`。
+- **长轮询**（`service-manager events --follow` 的底层）：`GET /v1/events?after=<seq>&type=service.*&node=mini&service=&min_severity=warning&limit=100&wait=30`。有新事件立即返回，否则 30 s 后返回空列表和当前 `seq`。
 - **SSE**：`GET /v1/events/stream?…`，每条 `id: <seq>`，断线用 `Last-Event-ID` 续传。浏览器界面和常驻消费者用。
 - **推送**：sink（§9）。
 - **续传与缺口**：游标早于保留窗口时返回 `410 Gone` 和最早可用的 `seq`，消费方明确知道自己漏了数据，而不是悄悄从中间接上。
@@ -469,15 +469,16 @@ CloudEvents 1.0.2，structured JSON 模式；按规范手写约 30 行 serde 结
 | `GET /v1/nodes/<node>/processes?sort=&limit=` | 经 agent 按需扫描 |
 | `POST /v1/ingest/events` | 外部生产者写事件（CloudEvents 批量格式），token 限定类型前缀 `external.<前缀>.*` |
 
-例：节点持续内存压力时，agent 收到 `alert.fired`（规则 `macos-memory-pressure`，附前 10 名进程快照的链接），再按需调 `metrics/query` 取最近 1 h 的 `pressure`、`compressed_bytes`、`swap.out_bytes_rate`，调 `/v1/state` 看该节点服务状况——不需要持续轮询或消费原始指标。
+例：节点持续内存压力时，DSH 的 `service-manager events --follow` 收到 `alert.fired`（规则 `macos-memory-pressure`，附前 10 名进程快照），再按需执行 `service-manager metrics mini node.memory.pressure --since 1h --json`、`service-manager state --json`——不需要持续轮询或消费原始指标。
 
-MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工具接口。需要时作为 hub 的可选 feature（`rmcp`）补上。
+**AI agent 只用 CLI，不做 MCP。** Claude Code 和 DSH 都调 `service-manager` 命令行：每个命令都有 `--json` 输出；`service-manager events --follow --after <seq> --json` 续传事件流；`service-manager state --json` 拿全局摘要。CLI 是静态单文件，DSH 的容器里放一份即可。上面的 HTTP 端点是 CLI 的底层传输，也服务浏览器界面，但对 agent 的约定接口是 CLI。
 
 ### 10.4 管理操作与权限
 
 - 端点：`POST /v1/services/<id>/actions/{start,stop,restart}`、`/deploy`、`/rollback`、`POST /v1/silences`、`POST /v1/apply`（声明）。
 - 每个写请求带 `Idempotency-Key`；hub 保存结果 24 h，同键重放返回同一结果，重复投递的事件或重试不会造成重复操作。
-- 每个服务可声明操作策略（移植 `ams watch` 的护栏）：允许的动作、同一动作的冷却时间、每日上限、维护冻结；排空型服务的停止要先通过前置条件命令（例如烤肉 daemon：有在跑的 ffmpeg 或任务时拒绝），失败返回 `rejected` 并产生 `operation.rejected`。
+- 排空型服务的停止与重启先跑声明里的前置条件命令（例如烤肉 daemon：有在跑的 ffmpeg 或任务时拒绝），不通过返回 `rejected` 并产生 `operation.rejected`。维护静默期间拒绝非 `admin` 的操作。
+- service-manager 自己不做自动修复。DSH 是以后的修复者：它订阅事件，按需调用这些端点；给它的 token 决定它能操作哪些服务。
 - 外部 agent 默认只有读和订阅权限，操作权限按服务逐个授予（§12）。
 
 ## 11. 管理界面
@@ -496,7 +497,7 @@ MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工�
 | `logs` | 取服务日志（可能含敏感内容，单列） | 用户的 CLI；agent 按需授予 |
 | `processes` | 进程快照（不含命令行参数） | 同上 |
 | `ingest:<前缀>` | 写 `external.<前缀>.*` 事件 | 每个外部生产者一个 token，不能写别的前缀 |
-| `operate:<服务列表>` | 启停、重启（受操作策略约束） | 显式授予 |
+| `operate:<服务列表>` | 启停、重启 | 显式授予；DSH 拿到它现在经 service-ops 能操作的那些服务 |
 | `deploy:<服务列表>` | 部署、回滚、改声明 | 显式授予 |
 | `admin` | 全部，含 token、规则、源、secret 写入 | 只给用户本人 |
 | `node:<id>` | agent 专用：只能推自己节点的数据、取自己的命令 | 每个 agent |
@@ -541,7 +542,7 @@ MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工�
 | CLI 解析 | `lexopt` 手写子命令；Phase 0 若可维护性差再测 clap 的体积 | 体积 | — |
 | 构建 | darwin 两目标原生 cargo；linux-musl 两目标 `cargo-zigbuild`；GitHub Actions 矩阵出四个产物 + `SHA256SUMS` | 不需要 Docker | cross |
 | 分配器 | musl 默认分配器起步，基准后再评估 mimalloc | 低 RSS | jemalloc |
-| macOS 授权 | service-manager 不持有任何 TCC 授权，全部由 ams（现有签名启动器）持有并管理；service-manager 升级、换路径都不影响授权 | 切换不需要二次授权 | service-manager 自己签名并申请 FDA（要重新授权，且多一个持有授权的实体） |
+| macOS 授权 | service-manager 自己是 TCC/FDA 宿主：Developer ID 签名、固定 identifier 与路径，授权只给它一次，服务继承 | 少一层组件；升级不需要重新授权 | 保留 tcc-host 作为独立宿主（多一个组件、多一份 allowlist 要同步） |
 
 ## 15. 资源预算
 
@@ -576,7 +577,8 @@ MCP 不在 v1 里：REST + curl 已够 Claude Code 使用，DSH 走自己的工�
 | macOS 上用 LaunchDaemon 跑服务以摆脱登录会话 | 需要特权安装，需求明确不允许悄悄引入；现有自动登录已满足无人值守 |
 | Linux 上原生进程 + systemd 单元 | 需求指定 Docker；隔离与限额 Docker 现成 |
 | 在 phm 上装 Docker | 1 GB 内存，core 已由 systemd + 自带 deployer 管好 |
-| `service-manager launch` 直接 `execve` 成服务、不经 ams | `execve` 后 TCC 身份变成服务自己的程序，FDA 丢失（§2.3） |
+| `service-manager launch` 直接 `execve` 成服务 | `execve` 后 TCC 身份变成服务自己的程序，FDA 丢失（§2.3） |
+| 不健康时由 service-manager 自动重启 | 修复交给 DSH；service-manager 只交出事件，规则里不藏修复逻辑 |
 | hub 放 server | server 跑着 DSH（3.7 GiB），它出问题时监控、告警与 DSH 一起倒下 |
 | hub 放 phm | 只有 1 GB 内存且是公网边缘；改由它做 hub 看门狗，用上它独立的故障域 |
 | 渐进迁移、新旧长期并存 | 用户要求直接切换；以切换前的完整预演和一键回退代替长期并存（[plan.md](./plan.md)） |

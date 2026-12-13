@@ -13,7 +13,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- 2026-12-12 22:31 — service-manager itself is the signed TCC/FDA host: granted once at `~/srv/bin/service-manager`, services inherit as children of `service-manager launch`; tcc-host retires after the cutover.
+- 2026-12-12 22:31 — Everything is managed by service-manager ("k8s, not so fancy"): mini at the cutover, server's DSH compose project and openwrt's services in Phase 2; phm undecided.
+- 2026-12-12 22:31 — No auto-repair: unhealthy services only raise events; DSH does repairs later through the CLI. service-ops retires and DSH switches to the CLI.
+- 2026-12-12 22:31 — Agents use only the CLI (`--json`); no MCP.
 - 2026-12-12 22:16 — Full name `service-manager` everywhere; no `sm` abbreviation for the binary, paths, labels or event types.
-- 2026-12-12 22:16 — ams (the existing signed launcher) stays the only TCC/FDA host; services launch through it via `service-manager launch`, so nothing needs to be re-granted.
 - 2026-12-12 22:16 — Hub moves from server to the NY OpenWrt router with its data on the USB disk; phm's agent watches the hub from another failure domain.
 - 2026-12-12 22:16 — Migration is one cutover from AMS instead of a gradual strangler; phases are regrouped around it.

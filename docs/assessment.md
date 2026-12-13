@@ -105,7 +105,7 @@ mini 上 16 个 AMS 服务的明细（argv、端口、健康检查、重启策�
 | Linux + systemd + 委托 cgroup v2 + subuid + AppArmor | AMS 隔离层、`install-host.sh` | 不再需要：Linux 托管负载交给 Docker |
 | 服务是监管者的直接子进程、日志走管道 | AMS 核心（D5/D7） | 改为 launchd / dockerd 监管，日志由它们落盘 |
 | 单线程 selector 循环 | D9/D33（裸 fork 进 userns） | 约束随隔离层消失；新系统用 tokio 单线程运行时，原因是省内存而不是 fork |
-| macOS 上 FDA 由启动器持有 | ams 的签名启动器（tcc-host） | 保留：ams 继续作为唯一的 TCC/FDA host，每个托管服务的 LaunchAgent 经它启动、继承授权，不需要二次授权 |
+| macOS 上 FDA 由启动器持有 | tcc-host（`ams-fda-launcher`） | 由 service-manager 自己承担：它是签名的 TCC/FDA 宿主，授一次，服务作为 `service-manager launch` 的子进程继承 |
 | 用 `launchctl print` 文本解析作业状态 | `ams watch`（launchd 观察） | 保留，但只在 kqueue 退出事件后与低频对账时调用（Apple 明确说该格式不是 API） |
 | 告警只发给 DSH | 用户规则、journal-gate | 保留：DSH 是唯一对外出口；DSH 自身不可用时走现有的 notify 兜底 |
 
@@ -116,13 +116,13 @@ AMS 的代码是 Python，不能直接复用；能复用的是经过生产检验
 | AMS 部件 | 结论 | 去向 |
 |---|---|---|
 | `service.toml` 声明（argv、env、secret 名、端口、健康检查、停止信号与超时、重启策略、日志格式提示） | 复用语义 | 新的服务声明保留这些字段，按运行时映射到 launchd plist 或 Docker 容器 spec（[architecture.md §5](./architecture.md#5-服务运行时)） |
-| 只写 secrets（`secret set` 从 stdin，0600，按名注入） | 复用语义 | 节点本地的只写 secret 存储；macOS 由 ams 拉起的 `service-manager launch` 注入后 `execve`，Docker 在创建容器时注入 |
+| 只写 secrets（`secret set` 从 stdin，0600，按名注入） | 复用语义 | 节点本地的只写 secret 存储；macOS 由 `service-manager launch` 注入后把服务启动为子进程，Docker 在创建容器时注入 |
 | 日志行分级（level-prefix / json / plain）与原因签名（数字、id、时间戳折叠） | 移植算法 | `log` source 的分级与 `LogGate`（新出现 / 复发 / 抖动） |
 | escalation 的 ack 语义（按出现、不可批量盲 ack） | 复用语义 | 告警 ack 与事件消费游标 |
 | `warn` 载荷与 `POST /escalate` | 保留线路兼容 | hub 提供 `/escalate` 兼容入口，现有 `warn` 发送端改个 URL 即可；Windows laptop 与 n8 只能用这条路 |
-| `ams watch` 的动作护栏（cooldown、每日/每小时上限、freeze、烤肉 daemon 排空且永不 kickstart） | 复用语义 | 管理操作的权限策略与"排空式停止"（[architecture.md §10](./architecture.md#10-给外部-ai-agent-的接口)） |
+| `ams watch` 的自动修复与护栏（cooldown、每日/每小时上限、freeze、烤肉 daemon 排空且永不 kickstart） | 自动修复不迁移；排空保留 | service-manager 不自动修复，只发事件，修复以后由 DSH 经 CLI 做；保留"排空式停止"的前置条件与维护静默（[architecture.md §10](./architecture.md#10-给外部-ai-agent-的接口)） |
 | 非阻塞健康探测状态机、启动宽限期 | 复用语义 | 健康检查 source |
-| ams 的签名启动器（tcc-host） | 原样保留，作为 TCC/FDA host | 持有并管理全部授权；service-manager 只在它的 allowlist 里登记 `service-manager.<id>` 条目，启动器二进制不改不重签 |
+| tcc-host 签名启动器与 allowlist | 切换后退役 | 角色并入 service-manager（[architecture.md §2.3](./architecture.md#23-tccfdaservice-manager-自己是授权宿主仅-macos)） |
 | supervisor 循环、子进程持有、管道读日志、重启策略实现 | 移除 | launchd / dockerd 负责 |
 | Linux 隔离层（userns、uidmap、cgroup） | 移除 | Docker 负责 |
 | 运行时供应（venv/pnpm/托管 Node） | 移除 | macOS 服务由各自的构建命令产出发布目录；Linux 用镜像 |
