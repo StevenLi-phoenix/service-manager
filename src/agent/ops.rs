@@ -73,6 +73,7 @@ pub async fn run_pre(spec: &ServiceSpec) -> Result<(), OpError> {
     )))
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 /// Polls until `pid` (with start time `start`, if known) no longer exists.
 pub async fn wait_gone(pid: i32, start: Option<u64>, timeout: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + timeout;

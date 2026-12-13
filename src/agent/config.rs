@@ -70,6 +70,7 @@ pub struct DockerConfig {
 
 /// Resolved configuration used by the running agent.
 #[derive(Debug, Clone)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // launchd-only fields
 pub struct Config {
     pub node: String,
     pub hub: String,
@@ -90,6 +91,7 @@ pub fn default_bin() -> PathBuf {
     crate::paths::home().join("srv/bin/service-manager")
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl Config {
     pub fn load(path: &Path, state_dir: PathBuf) -> Result<Config, String> {
         let raw = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -164,6 +166,7 @@ impl Config {
         self.launch_agents_dir.join(format!("{}.plist", self.label(id)))
     }
     /// The id behind one of our labels, or None for labels that are not ours.
+    #[cfg(test)]
     pub fn id_of_label(&self, label: &str) -> Option<String> {
         let id = label.strip_prefix(&self.label_prefix)?.strip_prefix('.')?;
         (crate::util::valid_id(id) && !RESERVED_IDS.contains(&id)).then(|| id.to_string())

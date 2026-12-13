@@ -15,6 +15,7 @@ pub fn mkdir_private(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 /// Creates `dir` (and parents) with default permissions (log directories, LaunchAgents).
 pub fn mkdir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
@@ -43,6 +44,7 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> 
     res
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 /// Writes only when the content differs; returns whether the file changed.
 pub fn write_if_changed(path: &Path, data: &[u8], mode: u32) -> std::io::Result<bool> {
     if let Ok(old) = std::fs::read(path) {

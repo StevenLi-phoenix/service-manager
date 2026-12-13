@@ -4,7 +4,7 @@
 //! events, so the reconcile is the source of truth; phase0-docker.md).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -452,10 +452,11 @@ pub async fn logs(core: &Rc<Core>, id: &str, q: &super::logs::Query) -> OpResult
 }
 
 /// cgroup v2 usage of each running docker service (Linux).
-pub fn usage(core: &Core) -> HashMap<String, crate::runtime::cgroup::Sample> {
+#[cfg(target_os = "linux")]
+pub fn usage(core: &Core) -> std::collections::HashMap<String, crate::runtime::cgroup::Sample> {
     let pids: Vec<(String, i32)> =
         core.svcs.borrow().values().filter(|s| s.spec.runtime == RuntimeKind::Docker).filter_map(|s| Some((s.spec.id.clone(), s.obs.pid.filter(|p| *p > 0)?))).collect();
-    let mut m = HashMap::new();
+    let mut m = std::collections::HashMap::new();
     for (id, pid) in pids {
         match crate::runtime::cgroup::sample(pid as i64) {
             Ok(s) => {

@@ -112,7 +112,13 @@ pub async fn collect_loop(core: Rc<Core>, tx: UnboundedSender<WireFrame>, extra_
         gauges.sort_by(|a, b| (&a.name, &a.labels).cmp(&(&b.name, &b.labels)));
         for g in &gauges {
             let labels: Vec<(&str, &str)> = g.labels.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            b.gauge(&g.name, &labels, "1", g.value);
+            if g.cumulative {
+                // Counters (log.lines, caddy.requests, …) travel as rates under the same name.
+                let raw = (g.value.is_finite() && g.value >= 0.0).then_some(g.value as u64);
+                b.counter(&g.name, &labels, "1/s", raw);
+            } else {
+                b.gauge(&g.name, &labels, "1", g.value);
+            }
         }
         b.gauge("agent.spool_bytes", &[], "bytes", core.spool_bytes.get() as f64);
         let f = b.finish();

@@ -6,6 +6,9 @@
 //! writing from offset 0 after the truncation (Phase 0, docs/evidence/phase0-launchd.md).
 //! Lines written between the copy and the truncate are lost; that window is a few ms.
 
+// Service log files exist only for launchd services; Linux uses Docker logs.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
