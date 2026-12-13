@@ -1,6 +1,6 @@
 # Phase 0 实验 2：service-manager 作为 TCC/FDA 宿主（mini）
 
-- 节点：mini，macOS 27.2.1，用户 `lishuyu`（单账号）。
+- 节点：mini，macOS 27.2.1，用户的单账号（迁移后唯一的登录账号）。
 - 被测二进制：`~/srv/bin/service-manager`。签名为 Developer ID，团队 `88U7V98QAC`，identifier `app.lishuyu.service-manager`，hardened runtime，带安全时间戳（见 [phase0-build.md](./phase0-build.md)）。安装方式：先写同目录的临时文件，再 `mv` 原子替换。
 - 测试作业：标签 `app.lishuyu.service-manager.p0test.probe`。`ProgramArguments = [~/srv/bin/service-manager, launch, probe]`，状态目录 `/tmp/sm-p0-tcc/state`。子进程是 `/bin/sh` 调 `/bin/ls <受保护路径>`，结果写进 stdout 日志。脚本见 [`scripts/phase0/tcc-probe.sh`](../../scripts/phase0/tcc-probe.sh)。作业 `KeepAlive=false`，跑完即 `bootout`，不碰现有服务。
 
