@@ -52,6 +52,18 @@ service-manager hub token list | revoke <id|name>
 
 默认监听 `127.0.0.1:8790` 加本机 tailnet IPv4（`tailscale ip -4` 取不到就只听回环）；数据目录在 `/mnt/llmgw-data/service-manager/hub` 存在时用它，否则 `<state>/hub`（`hub.db` 存事件、声明、token、命令、幂等键、节点；`frames.db` 存指标帧）。指标帧每 30 s 合并提交一次，事件在回应推送之前提交。权限范围：`admin`、`read`、`events`、`logs`、`processes`、`operate[:id,…]`、`deploy[:id,…]`、`ingest:<来源>`（`ingest:warn` 用于兼容 AMS `warn` 的 `POST /escalate`）、`node:<名字>`（agent）。端点见 [architecture.md §4、§10](./docs/architecture.md)。
 
+## agent
+
+```sh
+service-manager agent install --hub http://100.114.202.12:8790 --node mini < token-file   # 写 agent.toml、token（0600），macOS 上再写并加载 LaunchAgent app.lishuyu.service-manager.agent
+service-manager agent [--config FILE] [--state DIR]                                        # 前台运行（launchd / systemd / procd 拉起的就是它）
+```
+
+配置在 `<state>/agent.toml`（`node`、`hub`、`collect_interval_s = 10`、`spool_max_bytes = 64 MiB`；可选 `bin`、`launch_agents_dir`、`logs_dir`、`label_prefix`、`[docker]` 的 `socket`、`volume_roots`、`devices`、`cap_add`），token 在 `<state>/token`，不是 0600 或不属于当前用户就拒绝启动。状态目录里还有：`services/<id>/{spec.json,launch.json,observed.json,run.json}`（声明缓存，hub 不可达时照样管理服务）、`secrets/<id>/<NAME>`（0600，目录 0700）、`spool/`（追加写分段，超上限先丢最旧的帧再丢整批并产生 `data.gap`，批次号跨重启单调）、`commands.cursor`。
+
+- macOS：每服务 `~/Library/LaunchAgents/app.lishuyu.service-manager.<id>.plist`，`ProgramArguments = [~/srv/bin/service-manager, launch, <id>]`；启动 `enable` + `bootstrap`，停止 `disable` + `bootout` 并等退出，重启 `launchctl kill SIGTERM` 后由 KeepAlive 拉起（不拉起就 `kickstart`）；`stop.pre` 不通过就拒绝。kqueue 盯 `launch` 的 pid，每 60 s 用一次 `launchctl list` 兜底对账，事件 `service.started/stopped/exited/crashed/crash_loop/restarted/orphan_killed`。日志 `~/srv/logs/<id>/{stdout,stderr}.log` 按 `logs.max_bytes` copytruncate 轮转。只碰 `label_prefix` 之下的标签。
+- Linux：`runtime = "docker"` 的声明用 `[docker]` 段（镜像必须按 digest 钉住、端口只绑 127.0.0.1 或 tailnet IP、宿主路径只在 `volume_roots` 下、`CapDrop=ALL`、日志驱动 `local`）创建 `service-manager-<id>`，或用 `docker.container` 接管已有容器（只启停、不重建不删除）；事件流 + 每 60 s inspect 对账。
+
 ## 开发用命令
 
 `service-manager dev …` 是 Phase 0 实验用的命令，只读或只写到参数给出的路径：

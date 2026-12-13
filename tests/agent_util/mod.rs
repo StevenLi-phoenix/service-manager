@@ -24,6 +24,8 @@ pub struct HubState {
     pub results: Vec<Value>,
     pub commands: Vec<Value>,
     pub auth: Vec<String>,
+    /// Answer the next push that has frames with need_schema (not acked).
+    pub need_schema_once: bool,
 }
 
 pub struct FakeHub {
@@ -42,7 +44,17 @@ async fn hello(State(s): S, h: axum::http::HeaderMap, Json(b): Json<Value>) -> J
 
 async fn push(State(s): S, Json(b): Json<Value>) -> Json<Value> {
     let batch = b["batch"].as_u64().unwrap_or(0);
-    s.lock().unwrap().pushes.push(b);
+    let mut g = s.lock().unwrap();
+    // hub-core convention: an unknown schema → need_schema=[hash], acked_batch = batch - 1.
+    let hash = b["frames"].as_array().and_then(|f| f.first()).map(|f| f["schema_hash"].clone());
+    if g.need_schema_once {
+        if let Some(h) = hash {
+            g.need_schema_once = false;
+            g.pushes.push(b);
+            return Json(json!({"acked_batch": batch - 1, "need_schema": [h]}));
+        }
+    }
+    g.pushes.push(b);
     Json(json!({"acked_batch": batch, "need_schema": []}))
 }
 
@@ -74,8 +86,12 @@ pub fn now_ms() -> i64 {
 
 impl FakeHub {
     pub fn start() -> FakeHub {
+        FakeHub::start_on(0)
+    }
+
+    pub fn start_on(port: u16) -> FakeHub {
         let st = Arc::new(Mutex::new(HubState::default()));
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let l = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
         l.set_nonblocking(true).unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
         let st2 = st.clone();

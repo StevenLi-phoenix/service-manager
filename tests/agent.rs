@@ -13,7 +13,9 @@ mod agent_util;
 use std::time::Duration;
 
 use agent_util::*;
+#[cfg(target_os = "macos")]
 use base64::Engine;
+#[cfg(target_os = "macos")]
 use serde_json::json;
 
 #[test]
@@ -226,4 +228,43 @@ fn launchd_end_to_end() {
     let log = std::fs::read_to_string(a.dir.join(format!("logs/{id}/stdout.log"))).unwrap_or_default();
     assert!(log.contains("started"), "service stdout reached its log file: {log:?}");
     eprintln!("events: {:?}", hub.events().iter().filter(|e| e["service"] == id.as_str()).map(|e| e["type"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>());
+}
+
+#[test]
+fn need_schema_resends_the_batch_with_columns() {
+    let hub = FakeHub::start();
+    hub.st.lock().unwrap().need_schema_once = true;
+    let mut a = Agent::prepare("schema", &hub.url, "");
+    a.spawn();
+    hub.wait_pushes(3, Duration::from_secs(15));
+    let g = hub.st.lock().unwrap();
+    let first = g.pushes.iter().position(|p| !p["frames"].as_array().unwrap().is_empty()).unwrap();
+    let (p0, p1) = (&g.pushes[first], &g.pushes[first + 1]);
+    assert_eq!(p0["batch"], p1["batch"], "the unacked batch is sent again");
+    assert!(p1["frames"][0]["columns"].is_array(), "resent with columns");
+    assert_eq!(p1["frames"][0]["ts_ms"], p0["frames"][0]["ts_ms"]);
+    assert!(g.pushes[first + 2]["batch"].as_u64() > p1["batch"].as_u64());
+}
+
+#[test]
+fn spooled_batches_replay_in_order_after_a_hub_outage() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut a = Agent::prepare("replay", &format!("http://127.0.0.1:{port}"), "");
+    a.spawn();
+    std::thread::sleep(Duration::from_millis(3500));
+    let spooled = std::fs::read_dir(a.state().join("spool")).unwrap().count();
+    assert!(spooled >= 2, "segments + state written while the hub is down");
+    let hub = FakeHub::start_on(port);
+    hub.wait_pushes(5, Duration::from_secs(20));
+    let g = hub.st.lock().unwrap();
+    let batches: Vec<u64> = g.pushes.iter().map(|p| p["batch"].as_u64().unwrap()).collect();
+    assert_eq!(&batches[..3], &[1, 2, 3], "oldest first: {batches:?}");
+    assert!(batches.windows(2).all(|w| w[0] < w[1]), "{batches:?}");
+    assert_eq!(g.pushes[0]["replay"], true, "spooled batches are replays");
+    assert!(g.pushes[0]["snapshot"].is_null(), "replays carry no stale snapshot");
+    assert!(g.pushes[0]["frames"][0]["columns"].is_array(), "first frame after hello has columns");
+    let live = g.pushes.last().unwrap();
+    assert_eq!(live["replay"], false, "{live}");
+    assert!(live["snapshot"].is_object());
+    assert!(a.log().contains("retrying in"), "{}", a.log());
 }

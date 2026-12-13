@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- 2026-12-13 00:10 — `service-manager agent`: hello/push loop with a 64 MiB disk spool (frames dropped before events, `data.gap`, monotonic batch numbers, replay flag), immediate push for warning+ events, `need_schema` resend, spec resync via `/v1/specs`, protocol-mismatch backoff.
+- 2026-12-13 00:10 — agent launchd runtime: per-service plist and `launch.json`/secrets, enable+bootstrap / disable+bootout / kill SIGTERM, kqueue exit watch with a 60 s `launchctl list` reconcile, crash-loop and orphan-kill events, copytruncate log rotation, per-service process-tree metrics.
+- 2026-12-13 00:10 — agent Docker runtime: digest-pinned containers under node policy with deploy and rollback, adoption of existing containers by name, event stream plus inspect reconcile, cgroup metrics, demultiplexed logs.
+- 2026-12-13 00:10 — agent commands: apply/remove/start/stop/restart (with `stop.pre`), logs tail/grep/since, top-N processes, secret set/check (names only), log rotation; `service-manager agent install` writes the config, token and the agent's LaunchAgent.
 - 2026-12-12 23:53 — `service-manager hub`: agent protocol (hello, push with frame/event dedup and `need_schema`, command long-poll, results), event store with long-poll, SSE resume and 410 past retention, node online/offline/clock-skew/reboot events, group-committed frames with late-frame rollup rebuild.
 - 2026-12-12 23:53 — hub query and operate API: state, nodes, services, sources, specs, metrics query/catalog, alerts, silences, acks; start/stop/restart, logs, processes, apply (with dry-run diff), delete, secrets (never stored), external ingest and AMS-compatible `/escalate`, all writes honouring `Idempotency-Key`.
 - 2026-12-12 23:53 — `service-manager hub token create|list|revoke` with scoped bearer tokens stored as SHA-256; hourly retention (events 30 d / 200 000 rows, frames 7 d / 90 d / 2 y).
