@@ -1,0 +1,45 @@
+# Factorio 2.1 dedicated server (Mac arm64 build, Wube Developer ID, notarized).
+# Data: ~/srv/var/factorio (saves/, mods/, server-settings.json). Game UDP 34197 on all interfaces
+# (home LAN + tailnet; no port forwarding). RCON 127.0.0.1:27015, password = secret FACTORIO_RCON_PASSWORD.
+# Installed copies: ~/srv/opt/factorio/factorio.toml and ~/srv/opt/factorio/run.sh (this file = factorio-run.sh).
+# Upgrade: copy the new factorio.app to ~/srv/opt/factorio/<version>/, repoint the `current` symlink, `service-manager restart factorio`.
+id = "factorio"
+node = "mini"
+description = "Factorio dedicated server (save server_7_chear, UDP 34197)"
+runtime = "launchd"
+desired = "running"
+tcc = []
+depends_on = []
+
+[exec]
+argv = ["/Users/lishuyu/srv/opt/factorio/run.sh"]
+workdir = "/Users/lishuyu/srv/var/factorio"
+secrets = ["FACTORIO_RCON_PASSWORD"]
+
+[exec.env]
+HOME = "/Users/lishuyu/srv/var/factorio"
+PATH = "/usr/bin:/bin"
+LANG = "en_US.UTF-8"
+
+[launchd]
+restart = "always"
+throttle_s = 30
+stop_timeout_s = 120
+process_type = "Interactive"
+
+[[health]]
+kind = "tcp"
+target = "127.0.0.1:27015"
+interval_s = 60
+timeout_s = 5
+failure_threshold = 3
+start_grace_s = 180
+
+[logs]
+gate = true
+format = "plain"
+max_bytes = 33554432
+keep = 2
+
+[labels]
+"ports" = "game=34197/udp,rcon=127.0.0.1:27015/tcp"

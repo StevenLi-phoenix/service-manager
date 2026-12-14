@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- 2026-12-14 16:40 — Service `factorio` on mini: Factorio 2.1.25 dedicated server (Mac arm64 build, notarized Wube Developer ID, no TCC grants needed) with declaration `deploy/decls/factorio.toml` and launcher `factorio-run.sh` (installed at `~/srv/opt/factorio/`; data in `~/srv/var/factorio`, UDP 34197, RCON 127.0.0.1:27015 as TCP health check).
+
 ### Changed
 
 - 2026-12-13 02:52 — Hub address is the Tailscale Service `http://service-manager-hub.tailc2559b.ts.net` (openwrt serves :80 → 127.0.0.1:8790); controllers, CLI, warn senders, DSH and quota-reader moved off the pinned IP, installer defaults follow.
