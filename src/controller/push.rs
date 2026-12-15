@@ -343,8 +343,13 @@ impl Pusher {
     }
 
     async fn hello(&mut self) -> bool {
-        let h = hello_body(&self.core);
-        match self.hub.post::<_, HelloResp>("/v1/controller/hello", &h, Duration::from_secs(15)).await {
+        // Sample clock_ms after the connection is up: the hub compares it with arrival time, and
+        // connect retransmits on a lossy link otherwise read as clock skew.
+        let mut h = hello_body(&self.core);
+        match self.hub.post_after_connect::<Hello, HelloResp, _>("/v1/controller/hello", move || {
+            h.clock_ms = now_ms();
+            h
+        }, Duration::from_secs(15)).await {
             Ok(r) if r.accepted => {
                 self.hello_ok = true;
                 self.sent_schemas.clear();

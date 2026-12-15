@@ -71,6 +71,34 @@ impl HubClient {
     }
 
     async fn request(&self, method: &str, path: &str, body: Option<Vec<u8>>, timeout: Duration) -> Result<Bytes, HubError> {
+        let body = body.map(|b| Box::new(move || Ok(b)) as Box<dyn FnOnce() -> Result<Vec<u8>, HubError>>);
+        self.request_with(method, path, body, timeout).await
+    }
+
+    /// Like `post`, but `make_body` runs only after the TCP connection and HTTP/1 handshake are
+    /// established, so a timestamp taken in it excludes DNS and connect time (which can include
+    /// retransmits on a lossy path). The hub measures the controller clock against the arrival of
+    /// the hello request, so a timestamp taken before connecting made connect time look like clock
+    /// skew.
+    pub async fn post_after_connect<B, R, F>(&self, path: &str, make_body: F, timeout: Duration) -> Result<R, HubError>
+    where
+        B: Serialize,
+        R: DeserializeOwned,
+        F: FnOnce() -> B,
+    {
+        let body = Box::new(move || serde_json::to_vec(&make_body()).map_err(|e| HubError::Decode(e.to_string())))
+            as Box<dyn FnOnce() -> Result<Vec<u8>, HubError>>;
+        let r = self.request_with("POST", path, Some(body), timeout).await?;
+        decode(&r)
+    }
+
+    async fn request_with(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Box<dyn FnOnce() -> Result<Vec<u8>, HubError> + '_>>,
+        timeout: Duration,
+    ) -> Result<Bytes, HubError> {
         let t0 = Instant::now();
         let fut = async {
             let addr = if self.url.host.contains(':') {
@@ -86,6 +114,10 @@ impl HubClient {
             tokio::spawn(async move {
                 let _ = conn.await;
             });
+            let body = match body {
+                Some(make) => Some(make()?),
+                None => None,
+            };
             let uri = format!("{}{path}", self.url.base);
             let mut req = hyper::Request::builder()
                 .method(method)
@@ -176,6 +208,83 @@ mod tests {
         assert_eq!(HubUrl::parse("http://[::1]:9").unwrap().host, "::1");
         assert!(HubUrl::parse("https://x").is_err());
         assert!(HubUrl::parse("http://:80").is_err());
+    }
+
+    #[test]
+    fn deferred_body_is_not_built_before_connect() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let called = Rc::new(Cell::new(false));
+            let c = called.clone();
+            let hub = HubClient::new("http://192.0.2.1:9", "token".into()).unwrap();
+            let res: Result<serde_json::Value, _> = hub
+                .post_after_connect("/v1/controller/hello", move || {
+                    c.set(true);
+                    serde_json::json!({ "clock_ms": 1 })
+                }, Duration::from_millis(150))
+                .await;
+            assert!(res.is_err());
+            assert!(!called.get(), "body must not be built when the hub was never connected");
+        });
+    }
+
+    #[test]
+    fn deferred_body_is_built_after_connect_and_sent() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                loop {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&buf[..pos]).to_lowercase();
+                        let cl: usize = headers
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse().ok())
+                            .unwrap_or(0);
+                        if buf.len() >= pos + 4 + cl {
+                            break;
+                        }
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf);
+                assert!(req.contains("\"clock_ms\":7"), "request body was not the deferred one: {req}");
+                let body = r#"{"accepted":true,"hub_time_ms":1,"spec_revision":0}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            });
+            let called = Rc::new(Cell::new(false));
+            let c = called.clone();
+            let hub = HubClient::new(&format!("http://127.0.0.1:{port}"), "token".into()).unwrap();
+            let r: serde_json::Value = hub
+                .post_after_connect("/v1/controller/hello", move || {
+                    c.set(true);
+                    serde_json::json!({ "clock_ms": 7 })
+                }, Duration::from_secs(5))
+                .await
+                .unwrap();
+            assert_eq!(r["accepted"], true);
+            assert!(called.get());
+            server.await.unwrap();
+        });
     }
 
     #[test]
