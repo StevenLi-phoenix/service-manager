@@ -820,10 +820,16 @@ impl AlertEngine {
         }
         // absence
         let seen: Vec<((usize, String), (Labels, i64))> = self.seen.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        for ((ri, _), (labels, last)) in seen {
+        for ((ri, slot_key), (labels, last)) in seen {
             let rule = self.rules[ri].clone();
             let RuleKind::Absence { for_ms, skip_offline, .. } = rule.kind else { continue };
             if skip_offline && label(&labels, "node").is_some_and(|n| self.offline.contains(n)) {
+                // Offline time is not silence: keep restarting the absence clock while the node is
+                // offline, so a node that comes back online gets the full `for` window for its
+                // next frame instead of firing immediately on the last frame from before it left.
+                if let Some(slot) = self.seen.get_mut(&(ri, slot_key)) {
+                    slot.1 = now;
+                }
                 continue;
             }
             let key = cond_key(&rule.id, &labels);

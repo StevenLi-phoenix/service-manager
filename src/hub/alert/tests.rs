@@ -297,6 +297,36 @@ fn absence_of_frames_skips_offline_nodes() {
 }
 
 #[test]
+fn absence_of_frames_restarts_clock_when_node_comes_back_online() {
+    let db = db();
+    let mut e = engine(&db, rules::defaults());
+    let three_h = 180 * M;
+    let stale_fired = |evs: &[Event]| evs.iter().any(|e| e.ty == "alert.fired" && e.data["rule"] == "data-stale");
+    frame(&mut e, &db, "laptop", T0, &[("node.cpu.utilization", &[], 0.1)]);
+    let off = store_ev(&db, "node.offline", Some("laptop"), None, Severity::Warning, T0 + 60 * S);
+    assert!(e.on_event_at(&db, &off, T0 + 60 * S).is_empty());
+    // Offline for three hours (`alert.fired` here is the node-offline rule, not data-stale):
+    // the stale rule skips the node and must not count that time.
+    assert!(!stale_fired(&e.tick_at(&db, T0 + 2 * M)));
+    assert!(!stale_fired(&e.tick_at(&db, T0 + 120 * M)));
+    assert!(!stale_fired(&e.tick_at(&db, T0 + three_h - 5 * S)));
+    let on = store_ev(&db, "node.online", Some("laptop"), None, Severity::Info, T0 + three_h);
+    assert!(!stale_fired(&e.on_event_at(&db, &on, T0 + three_h)));
+    // Online again: the 90 s window starts at node.online, not at the last frame before it left.
+    assert!(!stale_fired(&e.tick_at(&db, T0 + three_h + 30 * S)));
+    assert!(!stale_fired(&e.tick_at(&db, T0 + three_h + 80 * S)));
+    assert!(e.tick_at(&db, T0 + three_h + 90 * S).is_empty(), "stale recorded, waiting group_wait");
+    let out = e.tick_at(&db, T0 + three_h + 120 * S);
+    let fired = only(&out, "alert.fired");
+    assert_eq!(fired.len(), 1, "{:?}", types(&out));
+    assert_eq!(fired[0].data["rule"], "data-stale");
+    assert_eq!(fired[0].node.as_deref(), Some("laptop"));
+    assert!(fired[0].data["value"].as_f64().unwrap() < 100.0, "counts online time only: {:?}", fired[0].data["value"]);
+    let out = frame(&mut e, &db, "laptop", T0 + three_h + 130 * S, &[("node.cpu.utilization", &[], 0.1)]);
+    assert_eq!(types(&out), vec!["alert.resolved"]);
+}
+
+#[test]
 fn absence_of_events() {
     let db = db();
     let mut e = engine(

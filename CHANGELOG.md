@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- 2026-12-15 10:05 — hub: the `data-stale` absence rule no longer counts node-offline time; the absence clock restarts while a node is offline, so a node returning from a long offline period gets the full 90 s for its first frame instead of firing `data-stale` immediately on the frame from before it left (laptop at 14:43:52Z, 30 s after node.online and resolved 0.5 s later by its first frame).
+
 ### Added
 
 - 2026-12-14 16:40 — Service `factorio` on mini: Factorio 2.1.25 dedicated server (Mac arm64 build, notarized Wube Developer ID, no TCC grants needed) with declaration `deploy/decls/factorio.toml` and launcher `factorio-run.sh` (installed at `~/srv/opt/factorio/`; data in `~/srv/var/factorio`, UDP 34197, RCON 127.0.0.1:27015 as TCP health check).
