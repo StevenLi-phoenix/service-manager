@@ -1,0 +1,26 @@
+# GitHub Actions self-hosted runner (macOS arm64, label "mini") for repo of runner "api-2". Replaces the laptop-stevenli docker runner.
+# Install dir: ~/srv/var/gha/api-2 (config.sh already run; re-register: new registration token + ./config.sh --replace).
+# HOME points inside the runner dir so jobs do not pick up ~/.env or ~/.ssh by default.
+id = "gha-api-2"
+node = "mini"
+description = "GitHub Actions runner mini-api-2"
+runtime = "launchd"
+desired = "running"
+tcc = []
+depends_on = []
+
+[exec]
+argv = ["/Users/lishuyu/srv/var/gha/api-2/run.sh"]
+workdir = "/Users/lishuyu/srv/var/gha/api-2"
+secrets = []
+
+[exec.env]
+HOME = "/Users/lishuyu/srv/var/gha/api-2/home"
+PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+LANG = "en_US.UTF-8"
+
+[launchd]
+restart = "always"
+throttle_s = 30
+stop_timeout_s = 60
+process_type = "Background"

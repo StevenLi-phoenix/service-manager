@@ -1,0 +1,26 @@
+# Balatro (macOS Steam build) with Lovely + smods + balatro-agent mod, on mini. Start/stop = `service-manager start|stop balatro`.
+# Needs Steam running and logged in (Balatro uses the Steam API, family-shared library). Installed copy: ~/srv/opt/balatro/{run.sh,balatro.toml}.
+# Steam's own launch option is left empty: Steam on macOS cannot exec a custom wrapper ("Failed to start process ... OS Error 0").
+id = "balatro"
+node = "mini"
+description = "Balatro with Lovely/smods/balatro-agent (bridge socket /tmp/balatro-mcp-*.sock)"
+runtime = "launchd"
+desired = "stopped"
+tcc = []
+depends_on = []
+
+[exec]
+argv = ["/Users/lishuyu/srv/opt/balatro/run.sh"]
+workdir = "/Users/lishuyu/srv/var/balatro"
+secrets = []
+
+[exec.env]
+HOME = "/Users/lishuyu"
+PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+LANG = "en_US.UTF-8"
+
+[launchd]
+restart = "never"
+throttle_s = 30
+stop_timeout_s = 20
+process_type = "Interactive"

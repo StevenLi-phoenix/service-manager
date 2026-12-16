@@ -1,0 +1,27 @@
+# Balatro MCP bridge agent (api repo workers/mcp/agents/balatro-bridge/agent.mjs, macOS support from 1.3.0).
+# Dials wss://mcp.lishuyu.app/mcp/balatro/ws with the token in ~/srv/var/balatro-bridge/token.txt (0600, same value as Worker secret BALATRO_TOKEN).
+# Install dir ~/srv/opt/balatro-bridge (agent.mjs, package.json, config.json, node_modules); log ~/srv/var/balatro-bridge/bridge.log.
+# launch_game / quit_game drive the `balatro` service. Only one bridge may dial the hub: the laptop's scheduled tasks are disabled.
+id = "balatro-bridge"
+node = "mini"
+description = "Balatro MCP bridge agent -> mcp.lishuyu.app/mcp/balatro"
+runtime = "launchd"
+desired = "running"
+tcc = []
+depends_on = []
+
+[exec]
+argv = ["/opt/homebrew/bin/node", "/Users/lishuyu/srv/opt/balatro-bridge/agent.mjs"]
+workdir = "/Users/lishuyu/srv/opt/balatro-bridge"
+secrets = []
+
+[exec.env]
+HOME = "/Users/lishuyu"
+PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+LANG = "en_US.UTF-8"
+
+[launchd]
+restart = "always"
+throttle_s = 30
+stop_timeout_s = 20
+process_type = "Background"
