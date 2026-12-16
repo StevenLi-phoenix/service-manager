@@ -1,0 +1,28 @@
+# Balatro MCP stall watchdog (port of the laptop's balatro-watch.ps1; source /tmp/temp/balatro-watch on mini).
+# Reads ~/srv/var/balatro-bridge/bridge.log, probes the mod socket (get_state), alerts DSH via ~/.local/bin/warn,
+# restarts `balatro` + continue_game when the game shows no decision surface for 5 min (max once per 30 min).
+# Install dir ~/srv/opt/balatro-watch (balatro-watch.py, config.json); log ~/srv/var/balatro-watch/watch.log; pause: touch ~/srv/var/balatro-watch/STOP.
+id = "balatro-watch"
+node = "mini"
+description = "Balatro MCP stall watchdog (beat, DSH alerts, auto restart + continue)"
+runtime = "launchd"
+desired = "running"
+tcc = []
+depends_on = []
+
+[exec]
+argv = ["/usr/bin/python3", "/Users/lishuyu/srv/opt/balatro-watch/balatro-watch.py"]
+workdir = "/Users/lishuyu/srv/opt/balatro-watch"
+secrets = []
+
+[exec.env]
+HOME = "/Users/lishuyu"
+PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+LANG = "en_US.UTF-8"
+PYTHONUNBUFFERED = "1"
+
+[launchd]
+restart = "always"
+throttle_s = 30
+stop_timeout_s = 20
+process_type = "Background"
