@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- 2026-12-17 09:15 — controller (launchd): an apply that fails while converging (`stop.pre` refuses, `bootout`/`bootstrap` errors) puts the previous plist and launch.json back, so applying the same declaration again retries instead of reporting "unchanged".
 - 2026-12-15 10:05 — hub: the `data-stale` absence rule no longer counts node-offline time; the absence clock restarts while a node is offline, so a node returning from a long offline period gets the full 90 s for its first frame instead of firing `data-stale` immediately on the frame from before it left (laptop at 14:43:52Z, 30 s after node.online and resolved 0.5 s later by its first frame).
 
 ### Added
