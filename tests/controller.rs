@@ -4,6 +4,8 @@
 //! - `commands_against_fake_hub` (macOS): apply writes launch.json / secrets / plist correctly,
 //!   secret check, logs tail+grep, processes, expired and rejected commands, pushes with frames,
 //!   columns and a snapshot. launchctl is replaced by /usr/bin/true, so nothing is loaded.
+//! - `failed_apply_is_retried` (macOS): a reload refused by `stop.pre` puts the previous plist
+//!   back, so applying the same declaration again reloads instead of reporting "unchanged".
 //! - `launchd_end_to_end` (macOS, #[ignore]): a real LaunchAgent with a temporary
 //!   `app.lishuyu.service-manager.p1test.<rand>` label: start, restart, stop, remove.
 //!   Run with `cargo test --test controller -- --ignored`.
@@ -269,4 +271,53 @@ fn spooled_batches_replay_in_order_after_a_hub_outage() {
     let live = g.pushes.last().unwrap();
     assert!(live["snapshot"].is_object());
     assert!(a.log().contains("retrying in"), "{}", a.log());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn failed_apply_is_retried() {
+    use std::os::unix::fs::PermissionsExt;
+    let hub = FakeHub::start();
+    let dir = std::env::temp_dir().join(format!("sm-fakelc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A loaded job whose pid is a real process; bootout kills it and unloads, bootstrap loads.
+    let mut job = std::process::Command::new("/bin/sleep").arg("120").spawn().unwrap();
+    std::fs::write(dir.join("pid"), job.id().to_string()).unwrap();
+    let d = dir.display();
+    let lc = dir.join("launchctl");
+    std::fs::write(
+        &lc,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in\n print) [ -f {d}/gone ] && exit 113; printf 'x = {{\\n\\tstate = running\\n\\tpid = %s\\n}}\\n' \"$(cat {d}/pid)\";;\n bootout) touch {d}/gone; kill \"$(cat {d}/pid)\" 2>/dev/null;;\n bootstrap) rm -f {d}/gone;;\nesac\nexit 0\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&lc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut a = Controller::prepare("retry", &hub.url, &format!("launchctl = \"{}\"\nbin = \"/opt/sm/service-manager\"\n", lc.display()));
+    a.spawn();
+
+    let spec = json!({
+        "id": "websvc", "node": "test", "runtime": "launchd",
+        "exec": {"argv": ["/bin/sh", "-c", "sleep 30"], "env": {"PATH": "/usr/bin:/bin"}},
+        "launchd": {"restart": "always", "throttle_s": 1, "stop_timeout_s": 2, "process_type": "Standard"},
+        "stop": {"pre": ["/bin/sh", "-c", format!("test -f {d}/pre-ok")]},
+    });
+    // The plist changes, the drain precondition refuses: nothing may stay half-applied.
+    hub.command(1, json!({"kind": "apply_service", "spec": spec, "revision": 1}));
+    let r1 = hub.result(1, Duration::from_secs(20));
+    assert_ne!(r1["status"], "ok", "{r1}\n{}", a.log());
+    let plist = a.dir.join("LaunchAgents/app.lishuyu.service-manager.websvc.plist");
+    assert!(!plist.exists(), "the new plist was left in place after a failed apply");
+
+    // The precondition passes now: the same declaration must reload, not report "unchanged".
+    std::fs::write(dir.join("pre-ok"), "").unwrap();
+    hub.command(2, json!({"kind": "apply_service", "spec": spec, "revision": 1}));
+    let r2 = hub.result(2, Duration::from_secs(30));
+    assert_eq!(r2["status"], "ok", "{r2}\n{}", a.log());
+    assert_eq!(r2["output"]["result"]["action"], "reloaded", "{r2}");
+    assert!(plist.exists());
+    let _ = job.kill();
+    let _ = job.wait();
+    let _ = std::fs::remove_dir_all(&dir);
 }

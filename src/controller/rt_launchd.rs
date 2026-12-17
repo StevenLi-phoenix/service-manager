@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::core::{Core, Exit, Expect};
-use super::fsutil::{mkdir, mkdir_private, write_if_changed};
+use super::fsutil::{mkdir, mkdir_private, write_atomic, write_if_changed};
 use super::ops::{OpError, OpResult, run_pre, wait_gone};
 use crate::launch::LaunchSpec;
 use crate::log;
@@ -340,8 +340,13 @@ pub async fn apply(core: &Rc<Core>, spec: &ServiceSpec) -> OpResult {
     mkdir(&cfg.launch_agents_dir)?;
     let ls = launch_spec(spec);
     crate::launch::validate(&ls).map_err(|e| OpError::rejected(e.msg))?;
-    let launch_changed = write_if_changed(&cfg.service_dir(id).join("launch.json"), &serde_json::to_vec_pretty(&ls).map_err(|e| e.to_string())?, 0o600)?;
+    let launch_path = cfg.service_dir(id).join("launch.json");
     let plist_path = cfg.plist_path(id);
+    // Previous contents, put back if converging fails: otherwise the next apply finds the new
+    // files already in place, reports "unchanged" and never loads them.
+    let old_launch = std::fs::read(&launch_path).ok();
+    let old_plist = std::fs::read(&plist_path).ok();
+    let launch_changed = write_if_changed(&launch_path, &serde_json::to_vec_pretty(&ls).map_err(|e| e.to_string())?, 0o600)?;
     let plist_changed = write_if_changed(&plist_path, plist_for(core, spec).as_bytes(), 0o644)?;
     let missing: Vec<&String> = spec
         .exec
@@ -354,7 +359,7 @@ pub async fn apply(core: &Rc<Core>, spec: &ServiceSpec) -> OpResult {
     let label = cfg.label(id);
     let info = core.lc.print(&label).await?;
     let pid = info.as_ref().and_then(|i| i.pid);
-    let action = match spec.desired {
+    let converged: Result<&str, OpError> = async { Ok(match spec.desired {
         Desired::Running => {
             if info.is_none() {
                 core.lc.enable(&label).await?;
@@ -402,6 +407,20 @@ pub async fn apply(core: &Rc<Core>, spec: &ServiceSpec) -> OpResult {
                 "unchanged"
             }
         }
+    }) }
+    .await;
+    let action = match converged {
+        Ok(a) => a,
+        Err(e) => {
+            if launch_changed {
+                restore(&launch_path, old_launch.as_deref(), 0o600);
+            }
+            if plist_changed {
+                restore(&plist_path, old_plist.as_deref(), 0o644);
+            }
+            log!(WARN, "launchd", "{id}: apply failed, previous plist/launch.json restored so the next apply retries");
+            return Err(e);
+        }
     };
     let obs = core.obs_of(id).unwrap_or_default();
     Ok(json!({
@@ -414,6 +433,17 @@ pub async fn apply(core: &Rc<Core>, spec: &ServiceSpec) -> OpResult {
         "pid": obs.pid,
         "state": obs.state,
     }))
+}
+
+/// Puts back a file's previous contents (or removes it if it did not exist).
+fn restore(path: &std::path::Path, old: Option<&[u8]>, mode: u32) {
+    let r = match old {
+        Some(b) => write_atomic(path, b, mode),
+        None => std::fs::remove_file(path),
+    };
+    if let Err(e) = r {
+        log!(WARN, "launchd", "restore {}: {e}", path.display());
+    }
 }
 
 /// bootout returns before launchd has removed the job; bootstrap of the same label fails
