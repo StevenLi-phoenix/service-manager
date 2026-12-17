@@ -89,6 +89,15 @@ fn hello_push_longpoll_dedup_and_query() {
     assert_eq!(r.body[0]["series"].as_array().unwrap().len(), 2, "{}", r.raw);
     assert_eq!(r.body[0]["capabilities"][0]["metric"], "node.gpu");
 
+    // A step whose ms width would overflow is a 400, not a panic that takes the hub down.
+    for step in ["2305843009213693952", "9223372036854775807", "400000000"] {
+        let r = hub.req("GET", &format!("/v1/metrics/query?node=n1&series=node.cpu.utilization&from=-1h&step={step}"), Some(&admin), None);
+        assert_eq!(r.status, 400, "step={step}: {}", r.raw);
+    }
+    let r = hub.req("GET", "/v1/metrics/query?node=n1&series=node.cpu.utilization&from=-1h&step=3600", Some(&admin), None);
+    assert_eq!(r.status, 200, "{}", r.raw);
+    assert!(!r.body["points"].as_array().unwrap().is_empty(), "{}", r.raw);
+
     // State: node online and fresh, the observed service, the source.
     let r = hub.req("GET", "/v1/state", Some(&admin), None);
     assert_eq!(r.status, 200, "{}", r.raw);

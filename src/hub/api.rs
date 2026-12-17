@@ -134,6 +134,9 @@ fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiErr> 
     serde_json::from_slice(body).map_err(|e| err(400, format!("bad JSON body: {e}")))
 }
 
+/// Largest `step` (seconds) accepted by the metrics query: ten years.
+const MAX_STEP_S: i64 = 10 * 366 * 86_400;
+
 fn q_i64(q: &HashMap<String, String>, k: &str) -> Result<Option<i64>, ApiErr> {
     match q.get(k).filter(|v| !v.is_empty()) {
         None => Ok(None),
@@ -538,6 +541,10 @@ async fn metrics_query(State(h): State<H>, headers: HeaderMap, Query(q): Q) -> R
         (pts, stale)
     };
     if let Some(step) = q_i64(&q, "step")?.filter(|s| *s > 0) {
+        // Bounded so `step * 1000` cannot wrap (to 0 → `rem_euclid` panic, which aborts the hub).
+        if step > MAX_STEP_S {
+            return Err(err(400, format!("step: at most {MAX_STEP_S} s")));
+        }
         let w = step * 1000;
         let mut agg: Vec<(i64, Option<f32>)> = Vec::new();
         let mut acc: Option<(i64, f64, u32)> = None;
