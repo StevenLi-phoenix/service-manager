@@ -5,9 +5,9 @@
 # Worker secret FACTORIO_TOKEN). Install: ~/srv/opt/factorio-bridge/llm-speedrun-factorio (git main;
 # `~/.local/bin/uv sync --no-dev` in factorio-mcp/). Config, log (bridge.log), team boards and pause state:
 # ~/srv/var/factorio-bridge/. Update: git pull + uv sync + `service-manager restart factorio-bridge`.
-# Servers (config.json): mini = the `factorio` service (RCON 127.0.0.1:27015, secret FACTORIO_RCON_PASSWORD, same
-# value as the factorio service's), host = a game hosted from the MacBook's menu (RCON on its tailnet IP, port 27015,
-# secret FACTORIO_HOST_RCON_PASSWORD = config.ini local-rcon-password there).
+# Server (config.json): mini = the `factorio` service (RCON 127.0.0.1:27015, secret FACTORIO_RCON_PASSWORD, same
+# value as the factorio service's). Only the mini: the tailnet policy blocks the mini from dialing the admin's laptop.
+# config.json `rules` carries the owner's house rules for the world (the team may tear down and rebuild; keep it modular).
 # The bridge pauses the mini's game (game.tick_paused) after 15 min without agent calls and no human online, and
 # resumes it on the next call or a join; the factorio service runs with auto_pause off for that reason.
 id = "factorio-bridge"
@@ -21,7 +21,7 @@ depends_on = []
 [exec]
 argv = ["/Users/lishuyu/srv/opt/factorio-bridge/llm-speedrun-factorio/factorio-mcp/.venv/bin/factorio-mcp", "hub", "--config", "/Users/lishuyu/srv/var/factorio-bridge/config.json"]
 workdir = "/Users/lishuyu/srv/var/factorio-bridge"
-secrets = ["FACTORIO_RCON_PASSWORD", "FACTORIO_HOST_RCON_PASSWORD"]
+secrets = ["FACTORIO_RCON_PASSWORD"]
 
 [exec.env]
 HOME = "/Users/lishuyu"
