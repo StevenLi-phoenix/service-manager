@@ -1,0 +1,37 @@
+# Factorio team MCP bridge: `factorio-mcp hub` (team mode of factorio-mcp, llm-speedrun-factorio repo,
+# factorio-mcp/src/factorio_mcp/{multi,hub}.py). Every game tool takes `character` + `server`, so ChatGPT
+# subagents sharing one connector each drive their own character.
+# Dials wss://mcp.lishuyu.app/mcp/factorio/ws with ~/srv/var/factorio-bridge/token.txt (0600, same value as the
+# Worker secret FACTORIO_TOKEN). Install: ~/srv/opt/factorio-bridge/llm-speedrun-factorio (git main;
+# `~/.local/bin/uv sync --no-dev` in factorio-mcp/). Config, log (bridge.log), team boards and pause state:
+# ~/srv/var/factorio-bridge/. Update: git pull + uv sync + `service-manager restart factorio-bridge`.
+# Servers (config.json): mini = the `factorio` service (RCON 127.0.0.1:27015, secret FACTORIO_RCON_PASSWORD, same
+# value as the factorio service's), host = a game hosted from the MacBook's menu (RCON on its tailnet IP, port 27015,
+# secret FACTORIO_HOST_RCON_PASSWORD = config.ini local-rcon-password there).
+# The bridge pauses the mini's game (game.tick_paused) after 15 min without agent calls and no human online, and
+# resumes it on the next call or a join; the factorio service runs with auto_pause off for that reason.
+id = "factorio-bridge"
+node = "mini"
+description = "Factorio team MCP bridge -> mcp.lishuyu.app/mcp/factorio"
+runtime = "launchd"
+desired = "running"
+tcc = []
+depends_on = []
+
+[exec]
+argv = ["/Users/lishuyu/srv/opt/factorio-bridge/llm-speedrun-factorio/factorio-mcp/.venv/bin/factorio-mcp", "hub", "--config", "/Users/lishuyu/srv/var/factorio-bridge/config.json"]
+workdir = "/Users/lishuyu/srv/var/factorio-bridge"
+secrets = ["FACTORIO_RCON_PASSWORD", "FACTORIO_HOST_RCON_PASSWORD"]
+
+[exec.env]
+HOME = "/Users/lishuyu"
+PATH = "/usr/bin:/bin"
+LANG = "en_US.UTF-8"
+# factorio-mcp keeps each character's job-chain id in $XDG_STATE_HOME/factorio-mcp/queues.json
+XDG_STATE_HOME = "/Users/lishuyu/srv/var/factorio-bridge/xdg-state"
+
+[launchd]
+restart = "always"
+throttle_s = 30
+stop_timeout_s = 20
+process_type = "Background"
