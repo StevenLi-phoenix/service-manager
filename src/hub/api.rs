@@ -785,10 +785,19 @@ async fn specs(State(h): State<H>, headers: HeaderMap, Query(q): Q) -> R {
 
 async fn command_one(State(h): State<H>, headers: HeaderMap, Path(id): Path<i64>) -> R {
     let a = authenticate(&h, &headers)?;
-    if !(a.read() || a.operate_any()) {
+    if !(a.read() || a.operate_any() || a.logs() || a.processes()) {
         return Err(deny("read"));
     }
     let row = { db::command_get(&h.lock().db, id)? }.ok_or_else(|| err(404, format!("no command {id}")))?;
+    // The result of a logs or processes command carries what those scopes guard, so it needs that
+    // scope (read alone must not see it); other commands need read or an operate scope.
+    match row.kind.as_str() {
+        "logs" if !a.logs() => return Err(deny("logs")),
+        "processes" if !a.processes() => return Err(deny("processes")),
+        "logs" | "processes" => {}
+        _ if !(a.read() || a.operate_any()) => return Err(deny("read")),
+        _ => {}
+    }
     ok(json!({
         "id": row.id, "node": row.node, "kind": row.kind, "operation": row.operation, "state": row.state,
         "created_ms": row.created_ms, "expires_ms": row.expires_ms, "body": row.body, "result": row.result,
