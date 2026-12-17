@@ -328,3 +328,25 @@ fn escalate_accepts_the_ams_warn_payload() {
     assert_eq!(e["data"]["untrusted"]["title"], "nginx restarted 3 times");
     assert_eq!(e["data"]["untrusted"]["text"], "log[31m tail");
 }
+
+#[test]
+fn command_result_of_logs_needs_the_logs_scope() {
+    let hub = Hub::start("cmdscope");
+    let ctl = hub.token(&["node:n1"]);
+    let logs = hub.token(&["logs"]);
+    let read = hub.token(&["read"]);
+    assert_eq!(hub.hello(&ctl, "n1").status, 200);
+    let r = hub.req("POST", "/v1/controller/push", Some(&ctl), Some(&push("n1", 1, vec![], vec![], false)));
+    assert_eq!(r.status, 200, "{}", r.raw);
+    let r = hub.req("GET", "/v1/services/svc/logs?wait=0", Some(&logs), None);
+    let cid = r.body["command_id"].as_i64().unwrap_or_else(|| panic!("{}", r.raw));
+    let res = json!({"id": cid, "status": "ok", "output": {"lines": ["PRIVATE_LOG_LINE"]}});
+    assert_eq!(hub.req("POST", "/v1/controller/results", Some(&ctl), Some(&res)).status, 200);
+
+    let r = hub.req("GET", &format!("/v1/commands/{cid}"), Some(&read), None);
+    assert_eq!(r.status, 403, "{}", r.raw);
+    assert!(!r.raw.contains("PRIVATE_LOG_LINE"));
+    let r = hub.req("GET", &format!("/v1/commands/{cid}"), Some(&logs), None);
+    assert_eq!(r.status, 200, "{}", r.raw);
+    assert!(r.raw.contains("PRIVATE_LOG_LINE"));
+}
