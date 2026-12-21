@@ -440,6 +440,33 @@ mod tests {
         assert_eq!(e[0].data["untrusted"]["line"], r#"{"level":"error","msg":"boom 1"}"#);
     }
 
+    /// factorio-bridge on mini, default format: tool errors reported at INFO produced one
+    /// `log.error` per distinct message; a real error between them must still be reported.
+    #[test]
+    fn plain_format_reports_real_errors_not_info_payloads() {
+        let (c, mut rx) = ctx();
+        let mut p = Processor::new("factorio-bridge", true, "plain", true);
+        let info = |id: u32| {
+            format!(r#"2026-12-21 12:27:35,318 INFO factorio_mcp.multi {{"evt": "tool", "tool": "job_status", "ok": false, "error": "Error executing tool job_status: unknown job #{id}"}}"#)
+        };
+        let lines = [
+            info(8438),
+            "2026-12-21 12:27:36,001 ERROR factorio_mcp.hub session crashed".into(),
+            "Traceback (most recent call last):".into(),
+            "  File \"hub.py\", line 12, in run".into(),
+            "RuntimeError: boom".into(),
+            info(7814),
+        ];
+        p.process(&c, "stderr", &lines, 0.0);
+        let evs = drain(&mut rx);
+        assert_eq!(evs.iter().map(|e| e.ty.as_str()).collect::<Vec<_>>(), ["log.error"; 3]);
+        assert_eq!(
+            evs.iter().map(|e| e.data["untrusted"]["line"].as_str().unwrap()).collect::<Vec<_>>(),
+            [lines[1].as_str(), lines[2].as_str(), lines[4].as_str()]
+        );
+        assert!(evs[1].data["untrusted"]["context"].as_str().unwrap().contains("RuntimeError: boom"));
+    }
+
     #[test]
     fn demux_multiplexed_and_raw() {
         let mut frame = vec![2u8, 0, 0, 0, 0, 0, 0, 12];

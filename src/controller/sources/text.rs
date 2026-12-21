@@ -3,7 +3,7 @@
 //! | AMS (Python)                                   | here                          |
 //! |------------------------------------------------|-------------------------------|
 //! | `ams.events.classify` / `_heuristic` / `_from_level_prefix` / `_from_json` | [`classify`] |
-//! | `ams.ops.observe.logs.classify` (`_STATED`)    | [`classify_stated`]           |
+//! | `ams.ops.observe.logs.classify` (`_STATED`)    | [`classify_stated`] (a stated level wins in every format; AMS honoured it only in `auto`/`level-prefix`) |
 //! | `ams.ops.observe.logs.noteworthy`              | [`noteworthy`]                |
 //! | `ams.ops.text.signature` / `_json_signature` / `_ID_RULES` | [`signature`]     |
 //! | `ams.platform.policy.normalize_cause_text` / `cause_key` | [`normalize_cause_text`] |
@@ -176,23 +176,29 @@ pub fn classify(text: &str, fmt: LogFormat) -> LineSeverity {
 
 // ---- ams.ops.observe.logs --------------------------------------------------------------------
 // Python: `...\]?(?=\s|:)`; the lookahead is consumed here, which matches the same lines and
-// captures the same level (leftmost-first alternation order is kept).
+// captures the same level (leftmost-first alternation order is kept). The numeric UTC offset
+// (`+00:00`, `-0500`) is an addition to the Python pattern.
 lazy_re!(
     STATED,
-    r"^\d{4}-\d{2}-\d{2}[ T][\d:,.]+Z?\s+\[?(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)\]?(?:\s|:)"
+    r"^\d{4}-\d{2}-\d{2}[ T][\d:,.]+(?:Z|[+-]\d{2}:?\d{2})?\s+\[?(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)\]?(?:\s|:)"
 );
 
-/// `ams.ops.observe.logs.classify` without per-service `escalate` patterns: a level stated after
-/// a python-logging timestamp wins, else [`classify`].
+/// The level a line states about itself in a form that free text does not produce by accident:
+/// `<timestamp> LEVEL ...` or a JSON object with a string `level` / `severity`.
+fn stated_level(line: &str) -> Option<LineSeverity> {
+    STATED.captures(line).and_then(|c| level_name(c.get(1)?.as_str())).or_else(|| from_json(line))
+}
+
+/// Severity of one service log line. A level the line states ([`stated_level`]) wins whatever the
+/// declared format is, so an INFO line whose payload mentions "Error" stays INFO; only lines that
+/// state none (tracebacks, bare prints) go to [`classify`] and its keyword heuristic. The format
+/// therefore only decides whether a bare `LEVEL logger:` prefix counts as a stated level.
+///
+/// Differs from `ams.ops.observe.logs.classify`, which ignored stated levels under `plain` (the
+/// default format) and `json`.
 pub fn classify_stated(line: &str, fmt: LogFormat) -> LineSeverity {
-    if matches!(fmt, LogFormat::Auto | LogFormat::LevelPrefix)
-        && let Some(c) = STATED.captures(line)
-        && let Some(sev) = c.get(1).and_then(|m| level_name(m.as_str()))
-    {
-        return sev;
-    }
-    let text = clip_bytes(line, MAX_LINE_BYTES);
-    classify(text.trim_end_matches(['\r', '\n']), fmt)
+    let text = clip_bytes(line, MAX_LINE_BYTES).trim_end_matches(['\r', '\n']);
+    stated_level(text).unwrap_or_else(|| classify(text, fmt))
 }
 
 /// `ams.ops.observe.logs.noteworthy` for one line: WARNING or worse.
@@ -459,16 +465,77 @@ mod tests {
         assert!(n > 400);
     }
 
+    /// Same as AMS except where the line states its level: that level wins in every format, not
+    /// only in the formats AMS looked for it in.
     #[test]
     fn stated_classify_matches_ams_ops_logs() {
         let p = parity();
+        let mut differ = vec![];
         for case in p["ops_classify"].as_array().unwrap() {
             let line = case["line"].as_str().unwrap();
             for (name, fmt) in FORMATS {
-                let want = case["sev"][name].as_i64().unwrap();
-                assert_eq!(sev_num(classify_stated(line, fmt)), want, "ops classify({line:?}, {name})");
+                let (got, want) = (classify_stated(line, fmt), case["sev"][name].as_i64().unwrap());
+                if sev_num(got) != want {
+                    assert_eq!(Some(got), stated_level(line), "ops classify({line:?}, {name})");
+                    assert_eq!(sev_num(got), case["sev"]["auto"].as_i64().unwrap(), "ops classify({line:?}, {name})");
+                    differ.push((name, line));
+                }
             }
         }
+        let info_json = r#"{"level":"info","msg":"ERROR: connection refused"}"#;
+        let info_text = "2026-10-31 03:38:11 INFO request ERROR in body";
+        assert_eq!(differ, [("plain", info_json), ("level-prefix", info_json), ("plain", info_text), ("json", info_text)]);
+    }
+
+    /// Lines from mini's logs: a stated level wins over keywords in the payload.
+    #[test]
+    fn stated_level_wins_in_every_format() {
+        use LineSeverity::*;
+        let cases = [
+            // factorio-bridge (declared `plain`): a tool that answered with an error is an INFO line.
+            (
+                r#"2026-12-21 12:27:35,318 INFO factorio_mcp.multi {"evt": "tool", "tool": "job_status", "ok": false, "error": "Error executing tool job_status: unknown job #8438 (finished jobs are forgotten after 5 minutes)"}"#,
+                Info,
+            ),
+            (r#"2026-12-21 09:58:40,781 WARNING factorio_mcp.hub {"evt": "hub.closed", "error": "ConnectionClosedError: no close frame received or sent"}"#, Warning),
+            ("2026-12-21 17:58:08,319 ERROR factorio_mcp.hub token file is missing", Error),
+            ("2026-12-21 17:58:08,319 CRITICAL factorio_mcp.hub giving up", Critical),
+            // the launcher's own line, in the stderr of every launchd service
+            ("2026-12-21T23:04:05.798Z INFO launch: demo: pid 29120 exited with an error status", Info),
+            ("2026-12-21T17:58:08-05:00 INFO demo: last error cleared", Info),
+            ("2026-12-21T17:58:08.319+0000 ERROR demo: boom", Error),
+            // bili-svc, openwrt-dsh-watch (declared `json`)
+            (r#"{"ts": "2026-12-21T17:18:31-0500", "level": "error", "logger": "bili_svc.http", "msg": "unhandled error"}"#, Error),
+            (r#"{"ts":"2026-12-21T21:22:45Z","level":"info","event":"ok","detail":"no error, 0 failures"}"#, Info),
+            (r#"{"level":"warn","msg":"fatal: not a git repository"}"#, Warning),
+        ];
+        for (line, want) in cases {
+            for (name, fmt) in FORMATS {
+                assert_eq!(classify_stated(line, fmt), want, "{name}: {line}");
+            }
+        }
+    }
+
+    /// Lines that state no level still go through the keyword heuristic, whatever the format.
+    #[test]
+    fn unstated_lines_keep_the_keyword_heuristic() {
+        let errors = [
+            "Traceback (most recent call last):",
+            "ConnectionResetError: [Errno 54] Connection reset by peer",
+            "24733.362 Error MainLoop.cpp:1509: Exception at tick 6899509: Sendto failed (49: Can't assign requested address)",
+            "INFO - [G] ERROR LOADING GAME: Card area 'shop_jokers' not instantiated before load",
+            r#"{"event":"render","msg":"ERROR without a level field"}"#,
+            r#"{"level":30,"msg":"numeric level, ERROR in the text"}"#,
+            r#"{"level":"info","msg":"cut off mid-line, ERROR"#,
+            "2026-12-21 17:58:08 ERROR",
+        ];
+        for line in errors {
+            for (name, fmt) in FORMATS {
+                assert_eq!(classify_stated(line, fmt), LineSeverity::Error, "{name}: {line}");
+            }
+        }
+        assert_eq!(classify_stated("362960.850 Info RemoteCommandProcessor.cpp:236: New RCON connection", LogFormat::Plain), LineSeverity::Info);
+        assert_eq!(classify_stated("2026-12-17 14:31:02Z: Job test completed with result: Failed", LogFormat::Plain), LineSeverity::Info);
     }
 
     #[test]

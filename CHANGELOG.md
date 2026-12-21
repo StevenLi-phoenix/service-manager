@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- 2026-12-21 18:20 — controller (log source): a level the line states itself (`<timestamp> LEVEL ...`, or JSON `level`/`severity`) now decides the event in every `logs.format`; before, `plain` (the default) and `json` ignored it and graded by keyword, so factorio-bridge INFO lines with "Error" in the payload each became a `log.error` pushed to DSH (127 on 2026-12-21). Lines without a level (tracebacks, bare prints) are still graded by keyword. Timestamps with a numeric UTC offset are recognised too.
 - 2026-12-17 09:15 — controller (launchd): an apply that fails while converging (`stop.pre` refuses, `bootout`/`bootstrap` errors) puts the previous plist and launch.json back, so applying the same declaration again retries instead of reporting "unchanged".
 - 2026-12-17 08:40 — hub: `GET /v1/commands/{id}` returns a `logs` or `processes` command's result only to tokens with that scope (a `read` token could read it before).
 - 2026-12-17 08:30 — hub: `/v1/metrics/query` rejects a `step` above ten years with 400; a huge step overflowed the bucket width and aborted the hub.

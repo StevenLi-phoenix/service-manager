@@ -174,7 +174,9 @@ fn d1() -> u32 {
 pub struct LogOpts {
     /// Tail stdout/stderr through LogGate and emit `log.error`.
     pub gate: bool,
-    /// AMS log formats: "plain" | "json" | "level-prefix"
+    /// AMS log formats: "plain" | "json" | "level-prefix". A level the line states itself
+    /// (`<timestamp> LEVEL ...`, JSON `level`/`severity`) wins in all of them; "level-prefix"
+    /// also trusts a bare `LEVEL logger:` prefix. Lines without a level go by keywords.
     pub format: String,
     /// Rotate when a file exceeds this size; keep `keep` rotated copies.
     pub max_bytes: u64,
