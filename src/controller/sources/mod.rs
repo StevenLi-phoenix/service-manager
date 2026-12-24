@@ -158,6 +158,18 @@ impl Sources {
         }
     }
 
+    /// Reported failures that are still open survive a controller restart in `path`.
+    pub fn with_open_failures(self, path: std::path::PathBuf) -> Sources {
+        self.shared.load_open(path);
+        self
+    }
+
+    fn close_removed(&self, gone: impl Fn(&str) -> bool) {
+        for ev in self.shared.close_removed(&self.node, gone) {
+            let _ = self.emit.send(ev);
+        }
+    }
+
     fn ctx(&self, id: &str, kind: &str) -> Ctx {
         Ctx::new(self.node.clone(), self.emit.clone(), self.shared.clone(), id, kind)
     }
@@ -172,6 +184,9 @@ impl Sources {
                     t.abort();
                 }
                 self.shared.forget(&id);
+                if wanted.get(id.as_str()).is_none_or(|s| !s.enabled || s.kind != e.spec.kind) {
+                    self.close_removed(|s| s == id);
+                }
                 crate::log!(INFO, "sources", "node source {id} stopped");
             }
         }
@@ -277,7 +292,9 @@ impl Sources {
                     entry.health_ids.push(sid);
                 }
             }
-            crate::log!(INFO, "sources", "{id}: {} health check(s) configured", entry.checks.len());
+            let (prefix, n) = (format!("health:{id}:"), entry.checks.len());
+            self.close_removed(|s| s.strip_prefix(&prefix).is_some_and(|i| i.parse::<usize>().is_ok_and(|i| i >= n)));
+            crate::log!(INFO, "sources", "{id}: {n} health check(s) configured");
             entry.health_key = health_key;
         }
         if entry.log_key != log_key {
@@ -304,7 +321,9 @@ impl Sources {
             if let Some(t) = e.log_task {
                 t.abort();
             }
-            self.shared.forget(&format!("log:{id}"));
+            let (log, prefix) = (format!("log:{id}"), format!("health:{id}:"));
+            self.shared.forget(&log);
+            self.close_removed(|s| s == log || s.starts_with(&prefix));
             crate::log!(INFO, "sources", "{id}: sources removed");
         }
     }

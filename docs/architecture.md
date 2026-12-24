@@ -355,7 +355,7 @@ CREATE TABLE sink_cursors (sink TEXT PRIMARY KEY, seq INTEGER);
 
 - 种类：`http`（期望状态码范围）、`tcp`、`command`（argv，退出 0 为健康，输出截断）、`launchd`/`docker` 运行状态、容器自带 healthcheck。
 - 参数：`interval_s`、`timeout_s`、`failure_threshold`（连续失败次数）、`recovery_threshold`（连续成功次数）、`start_grace_s`（启动或部署后这段时间内失败不计）。
-- 状态机：unknown → starting（宽限期）→ healthy ⇄ unhealthy。只在跨过阈值时产生 `health.failed` / `health.recovered`。
+- 状态机：unknown → starting（宽限期）→ healthy ⇄ unhealthy。只在跨过阈值时产生 `health.failed` / `health.recovered`。报过的失败一定有对应的恢复事件：controller 重启后首次成功、检查或服务被删、服务被停用时都会补发（未关闭的失败记在状态目录的 `open_failures.json`）。
 - 不健康时不自动重启：进程在跑但持续不健康，只产生 `health.failed` 事件（带最近一次失败的详情和相关链接），由 DSH 决定是否经 API 重启。崩溃后的重启仍由 launchd / Docker 负责。
 - 检查在服务所在节点本地运行，断线期间照常；结果随事件进 spool。
 - 一个检查自身出错（DNS 失败、命令不存在）是源的故障，与"被检查对象不健康"分开报告。
