@@ -159,6 +159,7 @@ mod tests {
             stop: StopOpts::default(),
             tcc: vec![],
             docker: Default::default(),
+            schedule: None,
             depends_on: vec![],
             labels: Default::default(),
         };

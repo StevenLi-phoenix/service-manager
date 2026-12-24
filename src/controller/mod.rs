@@ -15,6 +15,7 @@ pub mod core;
 pub mod dev;
 pub mod fsutil;
 pub mod hubclient;
+mod jobs;
 pub mod logs;
 pub mod ops;
 pub mod procs;

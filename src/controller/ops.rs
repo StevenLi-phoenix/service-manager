@@ -162,7 +162,7 @@ pub async fn remove(core: &Rc<Core>, id: &str) -> OpResult {
     core.sources.borrow_mut().remove_service(id);
     core.svcs.borrow_mut().remove(id);
     let dir = core.cfg.service_dir(id);
-    for f in ["spec.json", "observed.json", "launch.json", "run.json"] {
+    for f in ["spec.json", "observed.json", "launch.json", "run.json", "last_run.json"] {
         let _ = std::fs::remove_file(dir.join(f));
     }
     let _ = std::fs::remove_dir(&dir);

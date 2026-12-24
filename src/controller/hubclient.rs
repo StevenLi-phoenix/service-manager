@@ -218,7 +218,9 @@ mod tests {
         rt.block_on(async {
             let called = Rc::new(Cell::new(false));
             let c = called.clone();
-            let hub = HubClient::new("http://192.0.2.1:9", "token".into()).unwrap();
+            // A local port nobody listens on: refused everywhere, also behind a transparent proxy.
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let hub = HubClient::new(&format!("http://127.0.0.1:{port}"), "token".into()).unwrap();
             let res: Result<serde_json::Value, _> = hub
                 .post_after_connect("/v1/controller/hello", move || {
                     c.set(true);

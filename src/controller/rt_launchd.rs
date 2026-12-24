@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::core::{Core, Exit, Expect};
+use super::jobs;
 use super::fsutil::{mkdir, mkdir_private, write_atomic, write_if_changed};
 use super::ops::{OpError, OpResult, run_pre, wait_gone};
 use crate::launch::LaunchSpec;
@@ -29,6 +30,7 @@ pub fn launch_spec(spec: &ServiceSpec) -> LaunchSpec {
         env: spec.exec.env.clone(),
         secrets: spec.exec.secrets.clone(),
         stop_timeout_s: Some(spec.launchd.stop_timeout_s),
+        job: spec.schedule.is_some(),
     }
 }
 
@@ -47,11 +49,16 @@ pub fn plist_for(core: &Core, spec: &ServiceSpec) -> String {
         stdout: &out,
         stderr: &err,
         state_dir: core.cfg.state_dir_env.then_some(core.cfg.state_dir.as_path()),
+        schedule: spec.schedule.as_ref(),
     })
 }
 
 fn launchd_ids(core: &Core) -> Vec<String> {
     core.svcs.borrow().values().filter(|s| s.spec.runtime == RuntimeKind::Launchd).map(|s| s.spec.id.clone()).collect()
+}
+
+fn idle(core: &Core, id: &str) -> &'static str {
+    if jobs::is_job(core, id) { "scheduled" } else { "exited" }
 }
 
 fn start_ms(pid: i32) -> (u64, Option<i64>) {
@@ -106,7 +113,7 @@ pub async fn refresh(core: &Rc<Core>, id: &str) -> Option<PrintInfo> {
             }
             None => {
                 if obs.pid.is_none() && obs.state != "crash-looping" {
-                    core.set_state(id, "exited");
+                    core.set_state(id, idle(core, id));
                 }
             }
         },
@@ -153,7 +160,8 @@ pub async fn startup(core: &Rc<Core>) {
                     None => Exit { reason: "not-loaded".into(), ..Default::default() },
                 };
                 log!(INFO, "launchd", "{id}: pid {old} gone while the controller was down");
-                core.record_exit(&id, exit, C, None);
+                core.record_exit(&id, exit.clone(), C, None);
+                jobs::finish(core, &id, Some((old, &exit)));
             }
         }
         match (cur, info.as_ref()) {
@@ -182,7 +190,7 @@ pub async fn startup(core: &Rc<Core>) {
                         o.last_exit = i.last_exit_code.map(|c| format!("exit {c}"));
                     }
                 });
-                core.set_state(&id, "exited");
+                core.set_state(&id, idle(core, &id));
             }
             _ => core.set_state(&id, "not-loaded"),
         }
@@ -206,7 +214,12 @@ pub fn on_exit(core: &Rc<Core>, st: ExitStatus) {
     let expected = core.obs_of(&id).map(|o| o.expect != Expect::Nothing).unwrap_or(false);
     let tail = if expected { None } else { super::logs::tail_bytes(&core.cfg.service_logs(&id).join("stderr.log"), 4096) };
     log!(INFO, "launchd", "{id}: pid {} {}", st.pid, exit.describe());
-    core.record_exit(&id, exit, C, tail);
+    core.record_exit(&id, exit.clone(), C, tail);
+    if expected {
+        jobs::skip(core, &id);
+    } else {
+        jobs::finish(core, &id, Some((st.pid, &exit)));
+    }
     // KeepAlive relaunches within ~20 ms, or after ThrottleInterval for short-lived runs.
     let core = core.clone();
     tokio::task::spawn_local(async move {
@@ -278,12 +291,18 @@ pub async fn reconcile(core: &Rc<Core>) {
             Some(e) => {
                 if old_gone && e.pid != obs.pid {
                     log!(WARN, "launchd", "{id}: reconcile found a missed exit of pid {:?}", obs.pid);
-                    core.record_exit(&id, missed(e.status), C, None);
+                    let exit = missed(e.status);
+                    core.record_exit(&id, exit.clone(), C, None);
+                    jobs::finish(core, &id, obs.pid.map(|p| (p, &exit)));
                 }
                 if e.pid.is_some() && e.pid != core.obs_of(&id).and_then(|o| o.pid) {
                     refresh(core, &id).await;
                 } else if e.pid.is_none() && core.obs_of(&id).is_some_and(|o| o.pid.is_none() && o.state == "not-loaded") {
-                    core.set_state(&id, "exited");
+                    core.set_state(&id, idle(core, &id));
+                }
+                // Runs that started and ended between two reconciles.
+                if core.obs_of(&id).is_some_and(|o| o.expect == Expect::Nothing) {
+                    jobs::finish(core, &id, None);
                 }
             }
             None => {
@@ -296,6 +315,7 @@ pub async fn reconcile(core: &Rc<Core>) {
             }
         }
     }
+    jobs::check_overdue(core);
 }
 
 /// Copytruncate rotation of every launchd service's logs (or one), off the main thread.
@@ -359,14 +379,31 @@ pub async fn apply(core: &Rc<Core>, spec: &ServiceSpec) -> OpResult {
     let label = cfg.label(id);
     let info = core.lc.print(&label).await?;
     let pid = info.as_ref().and_then(|i| i.pid);
+    let job = spec.schedule.is_some();
+    let was_job = old_launch.as_deref().and_then(|b| serde_json::from_slice::<LaunchSpec>(b).ok()).is_some_and(|l| l.job);
+    if was_job && !job {
+        jobs::disarm(core, id);
+        core.with_obs(id, |o| o.job = None);
+    }
+    if job && spec.desired == Desired::Running && (info.is_none() || !was_job) {
+        jobs::arm(core, id);
+    }
     let converged: Result<&str, OpError> = async { Ok(match spec.desired {
         Desired::Running => {
             if info.is_none() {
                 core.lc.enable(&label).await?;
                 core.lc.bootstrap(&label, &plist_path).await?;
-                wait_started(core, id, None, Duration::from_secs(5)).await;
-                "bootstrapped"
+                if job {
+                    refresh(core, id).await;
+                    "scheduled"
+                } else {
+                    wait_started(core, id, None, Duration::from_secs(5)).await;
+                    "bootstrapped"
+                }
             } else if plist_changed {
+                if let (Some(p), true) = (pid, was_job) {
+                    return Err(OpError::rejected(format!("{id}: a run is in progress (pid {p}); apply again when it has ended, or stop the job first")));
+                }
                 if pid.is_some() {
                     run_pre(spec).await?;
                     core.with_obs(id, |o| o.expect = Expect::Restart);
@@ -381,8 +418,17 @@ pub async fn apply(core: &Rc<Core>, spec: &ServiceSpec) -> OpResult {
                 wait_until_launchd_forgets(core, &label).await;
                 core.lc.enable(&label).await?;
                 core.lc.bootstrap(&label, &plist_path).await?;
-                wait_started(core, id, pid, Duration::from_secs(5)).await;
-                "reloaded"
+                if job {
+                    core.with_obs(id, |o| o.expect = Expect::Nothing);
+                    refresh(core, id).await;
+                    "rescheduled"
+                } else {
+                    wait_started(core, id, pid, Duration::from_secs(5)).await;
+                    "reloaded"
+                }
+            } else if job {
+                // `launch` reads launch.json at every run, so a changed argv/env needs no restart.
+                if launch_changed { "updated for the next run" } else { "unchanged" }
             } else if launch_changed && pid.is_some() {
                 run_pre(spec).await?;
                 restart(core, id).await?;
@@ -457,6 +503,7 @@ async fn wait_until_launchd_forgets(core: &Core, label: &str) {
     }
 }
 
+/// For a scheduled job this is "run now" (enabling the schedule first if it was stopped).
 pub async fn start(core: &Rc<Core>, id: &str) -> OpResult {
     let label = core.cfg.label(id);
     let info = core.lc.print(&label).await?;
@@ -471,13 +518,40 @@ pub async fn start(core: &Rc<Core>, id: &str) -> OpResult {
             return Err(OpError::error(format!("{} is missing; apply the service again", plist.display())));
         }
         core.lc.bootstrap(&label, &plist).await?;
-    } else {
+    }
+    if jobs::is_job(core, id) {
+        if info.is_none() {
+            jobs::arm(core, id);
+        }
+        return run_now(core, id, info.and_then(|i| i.runs).unwrap_or(0)).await;
+    }
+    if info.is_some() {
         core.lc.kickstart(&label).await?;
     }
     match wait_started(core, id, None, Duration::from_secs(5)).await {
         Some(p) => Ok(json!({"action": "started", "pid": p})),
         None => Err(OpError::error(format!("{id}: no process 5 s after start (see its stderr.log)"))),
     }
+}
+
+/// Kickstarts a job and waits until the run is visible; a short one may already be over, which only
+/// launchd's run count shows.
+async fn run_now(core: &Rc<Core>, id: &str, runs_before: i64) -> OpResult {
+    core.lc.kickstart(&core.cfg.label(id)).await?;
+    for _ in 0..20 {
+        let info = refresh(core, id).await;
+        if let Some(p) = core.obs_of(id).and_then(|o| o.pid) {
+            return Ok(json!({"action": "run started", "pid": p}));
+        }
+        // With a pid it is still going: right after the kickstart that is launchd's own xpcproxy,
+        // which kqueue may not watch yet.
+        if info.is_some_and(|i| i.pid.is_none() && i.runs.unwrap_or(0) > runs_before) {
+            jobs::finish(core, id, None);
+            return Ok(json!({"action": "run finished", "last_exit": core.obs_of(id).and_then(|o| o.last_exit)}));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Err(OpError::error(format!("{id}: launchd did not start the run within 5 s")))
 }
 
 /// disable (persists across reboots) + bootout, then wait for the exit.
@@ -514,6 +588,7 @@ pub async fn stop(core: &Rc<Core>, id: &str) -> OpResult {
         core.with_obs(id, |o| o.expect = Expect::Nothing);
     }
     reap_orphans(core, id);
+    jobs::disarm(core, id);
     core.set_state(id, "not-loaded");
     Ok(json!({"action": "stopped", "pid": pid}))
 }

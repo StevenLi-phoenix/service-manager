@@ -481,6 +481,13 @@ pub fn defaults() -> Vec<Rule> {
             summary: "Health check failing".into(),
             kind: RuleKind::EventState { open: strs(&["health.failed"]), resolve: strs(&["health.recovered"]), for_ms: 0, group_by: strs(&["node", "service", "data.check"]) },
         },
+        Rule {
+            id: "job-failed".into(),
+            alert: "job-failed".into(),
+            severity: Error,
+            summary: "Scheduled job failed or has not succeeded in time".into(),
+            kind: RuleKind::EventState { open: strs(&["job.failed", "job.overdue"]), resolve: strs(&["job.succeeded", "job.disabled"]), for_ms: 0, group_by: strs(&["node", "service"]) },
+        },
         th("app-log-errors", "app-error-rate", Warning, "Service log error lines above 1/s (5 min average)", "log.lines", &[("level", "error")], None, Avg, 5 * MINUTE, Gt, 1.0, 0, Avg, 0.5),
         th("caddy-5xx", "app-error-rate", Warning, "Caddy 5xx responses above 0.5/s (5 min average)", "caddy.requests", &[("class", "5xx")], None, Avg, 5 * MINUTE, Gt, 0.5, 0, Avg, 0.2),
         th("cert-expiry", "cert-expiry", Warning, "TLS certificate expires in less than 14 days", "cert.days_left", &[], None, Last, 0, Lt, 14.0, 0, Last, 15.0),
@@ -530,10 +537,10 @@ mod tests {
     fn defaults_cover_architecture_table() {
         let d = defaults();
         let alerts: std::collections::BTreeSet<&str> = d.iter().map(|r| r.alert.as_str()).collect();
-        for a in ["cpu-high", "linux-memory-low", "macos-memory-pressure", "swap-thrash", "disk-full", "node-offline", "crash-loop", "health-failed", "app-error-rate", "cert-expiry", "source-unavailable", "data-stale"] {
+        for a in ["cpu-high", "linux-memory-low", "macos-memory-pressure", "swap-thrash", "disk-full", "node-offline", "crash-loop", "health-failed", "job-failed", "app-error-rate", "cert-expiry", "source-unavailable", "data-stale"] {
             assert!(alerts.contains(a), "missing default alert {a}");
         }
-        assert_eq!(alerts.len(), 12, "one alert per row of architecture §9");
+        assert_eq!(alerts.len(), 13, "one alert per row of architecture §9");
         let ids: std::collections::HashSet<&str> = d.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids.len(), d.len(), "rule ids unique");
     }

@@ -13,7 +13,7 @@ COMMANDS (hub; every one takes --json, --hub URL, --timeout S):
     status                      Nodes, services and active alerts as tables
     nodes                       Nodes: connectivity, freshness, controller version
     services [--node N]         Services: desired, runtime state, health, restarts
-    start|stop|restart <id>     Operate a service (token scope operate:<id>)
+    start|stop|restart <id>     Operate a service (token scope operate:<id>); start on a scheduled job runs it now
     logs <id> [--tail N] [--since 30m] [--grep RE]
     events [-f] [--after SEQ] [--type T] [--node N] [--service S] [--min-severity L] [--limit N]
                                 -f follows (long poll), resumes after the last printed seq;

@@ -176,6 +176,7 @@ trait Runtime {
 | `launchd.process_type` | `ProcessType`，默认 `Standard` | 不默认 `Background`：后台型会被降级 QoS、可能只排到 E 核，推理服务受影响 |
 | 日志 | `StandardOutPath` / `StandardErrorPath` = `~/srv/logs/<id>/{stdout,stderr}.log` | 按服务分开 |
 | — | `RunAtLoad = true`，`LimitLoadToSessionType = Aqua` | |
+| `schedule.calendar` / `schedule.every_s` | `StartCalendarInterval` / `StartInterval`，并且 `RunAtLoad = false`、`KeepAlive = false` | 定时任务，见下 |
 
 **生命周期**（全部不需要 sudo）：
 
@@ -190,6 +191,15 @@ trait Runtime {
 Phase 0 实测（[evidence/phase0-launchd.md](./evidence/phase0-launchd.md)）：`kickstart -k` 发 SIGTERM 并同步等待，超过 `ExitTimeOut` 后 SIGKILL 主进程；`launchctl kill` 只把信号发给主进程；launchd 对进程组的其余成员只补发一次 SIGTERM，不 SIGKILL——忽略 SIGTERM 的子进程会成为孤儿。`launch` 因此自己执行停止超时，并在启动时清理上一轮的遗留进程（§2.3）。
 
 **状态观察**（不轮询）：拿到作业 PID 后用 kqueue `EVFILT_PROC | NOTE_EXIT` 订阅退出；退出事件到达后执行一次 `launchctl print` 取新 PID、`runs`、`last exit code/reason`，生成 `service.crashed` / `restarted` / `stopped` 事件；另每 60 s 用一次 `launchctl list`（一次 exec 列出全部作业）兜底对账，覆盖 controller 自己重启期间错过的事件。`launchctl print` 的文本格式不是 API，解析要宽松，字段缺失时降级为 `unknown` 并让 `launchd` 源报告 failing，而不是猜。
+
+**定时任务**：声明里有 `[schedule]` 的服务到点跑一次就退出，不保活。触发交给 launchd：controller 停着也照跑；睡眠错过的日历时间醒来后补跑一次；上一轮没结束就不起第二个。
+
+- `calendar = [{ hour = 4, minute = 10 }]`（本地时间，字段 `minute`、`hour`、`day`、`weekday`、`month`，`minute` 必填，否则 launchd 会每分钟跑一次）与 `every_s`（≥ 60）二选一；`max_age_s` 可选，距上次成功（从未成功则从启用时算）超过它就报超期，用来发现卡住或根本没跑的任务。
+- `launch` 在每轮结束时写 `services/<id>/last_run.json`（起止时间、退出码或信号、没能启动的原因）。几秒就跑完的任务在 60 s 对账之间开始又结束，只有这个文件能证明它跑过；结果因此最多晚 60 s 上报，每轮只报一次。
+- 事件：`job.succeeded`（info）、`job.failed`（error，带退出码、耗时和 stderr 末尾）、`job.overdue`（error，一次）、`job.disabled`（失败状态下被停用或删除，用来关闭告警）。失败的一轮不算崩溃，不进崩溃循环。
+- 状态：两轮之间 `runtime_state = scheduled`；`health` 就是上一轮的结果（成功 healthy，失败或超期 unhealthy，没跑过 unknown），所以不能再声明 `health`；另有 `last_run_ms`、`last_success_ms`。
+- 操作：`start` 立即跑一次（已停用的先启用），`stop` 停用并终止正在跑的一轮，`restart` 重跑。正在跑的时候改时间表会被拒绝（重新加载会杀掉这一轮）；只改 argv/env 则下一轮生效。
+- 只支持 `runtime = "launchd"`；Docker 声明带 `[schedule]` 会被拒绝。
 
 **发布与回滚**：`deploy.kind = "release-dir"` 的服务，每个版本一个不可变目录 `~/srv/opt/<id>/releases/<rev>/`，由声明里的构建命令产出（例如 `git worktree` 检出某个 sha 后 `uv sync --frozen`；构建是 controller 的一次性子进程，有超时，输出存进部署记录）；成功后原子切换 `current` 链接、重启、过健康门禁，失败切回上一个目录并重启。`deploy.kind = "external"` 的服务由它自己的部署脚本更新，service-manager 只负责重启与观察。
 
@@ -381,6 +391,7 @@ CREATE TABLE sink_cursors (sink TEXT PRIMARY KEY, seq INTEGER);
 | 节点离线 | `node.offline` 持续 2 min | critical |
 | 崩溃循环 | 10 min 内 ≥ 3 次 `service.crashed` | error |
 | 健康检查失败 | `health.failed` 未恢复 | error |
+| 定时任务失败 | `job.failed` 或 `job.overdue`，到下一次 `job.succeeded` 为止 | error |
 | 应用错误率 | `log` 源错误行速率或 Caddy 5xx 速率 5 min 超过阈值 | warning |
 | 证书将过期 | `cert.days_left` < 14 / < 3 | warning / critical |
 | 信息源不可用 | 源 failing 持续 5 min | warning |

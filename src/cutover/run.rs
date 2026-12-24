@@ -875,6 +875,7 @@ impl Cut {
             env: spec.exec.env.clone(),
             secrets: spec.exec.secrets.clone(),
             stop_timeout_s: Some(spec.launchd.stop_timeout_s),
+            job: false,
         };
         write_atomic(&svc_dir.join("launch.json"), &serde_json::to_vec_pretty(&ls).unwrap_or_default(), 0o600)?;
         let logs = self.l.logs_root.join(id);

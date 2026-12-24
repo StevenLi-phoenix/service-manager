@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- 2026-12-24 10:20 — tests: `deferred_body_is_not_built_before_connect` uses a closed loopback port; 192.0.2.1 is reachable behind a transparent proxy.
 - 2026-12-21 18:20 — controller (log source): a level the line states itself (`<timestamp> LEVEL ...`, or JSON `level`/`severity`) now decides the event in every `logs.format`; before, `plain` (the default) and `json` ignored it and graded by keyword, so factorio-bridge INFO lines with "Error" in the payload each became a `log.error` pushed to DSH (127 on 2026-12-21). Lines without a level (tracebacks, bare prints) are still graded by keyword. Timestamps with a numeric UTC offset are recognised too.
 - 2026-12-17 09:15 — controller (launchd): an apply that fails while converging (`stop.pre` refuses, `bootout`/`bootstrap` errors) puts the previous plist and launch.json back, so applying the same declaration again retries instead of reporting "unchanged".
 - 2026-12-17 08:40 — hub: `GET /v1/commands/{id}` returns a `logs` or `processes` command's result only to tokens with that scope (a `read` token could read it before).
@@ -14,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- 2026-12-24 10:20 — Scheduled jobs: `[schedule]` in a launchd declaration (`calendar` or `every_s`, optional `max_age_s`) runs the service at those times instead of keeping it alive. `launch` records each run in `last_run.json`; the controller reports `job.succeeded` / `job.failed` / `job.overdue` / `job.disabled`, shows `scheduled` with the last result as health, and `start` runs a job now. Default rule `job-failed` sends failures and overdue jobs to DSH. Upgrade the hub first, then the node that runs jobs; declarations without a schedule are unchanged on the wire.
 - 2026-12-14 16:40 — Service `factorio` on mini: Factorio 2.1.25 dedicated server (Mac arm64 build, notarized Wube Developer ID, no TCC grants needed) with declaration `deploy/decls/factorio.toml` and launcher `factorio-run.sh` (installed at `~/srv/opt/factorio/`; data in `~/srv/var/factorio`, UDP 34197, RCON 127.0.0.1:27015 as TCP health check).
 
 ### Changed

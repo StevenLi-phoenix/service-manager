@@ -60,7 +60,7 @@ pub struct ServiceStatus {
     pub id: String,
     pub managed: bool,
     pub desired: String,
-    /// running | exited | not-loaded | crash-looping | unknown
+    /// running | exited | scheduled | not-loaded | crash-looping | unknown
     pub runtime_state: String,
     /// healthy | unhealthy | starting | unknown | none
     pub health: String,
@@ -69,6 +69,11 @@ pub struct ServiceStatus {
     pub last_exit: Option<String>,
     pub started_at_ms: Option<i64>,
     pub spec_revision: Option<i64>,
+    /// Scheduled jobs: start of the last finished run, end of the last successful one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_success_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

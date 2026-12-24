@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::log;
-use crate::model::spec::Restart;
+use crate::model::spec::{Restart, Schedule};
 use crate::util::{INFO, WARN};
 
 // ---------------------------------------------------------------- plist
@@ -33,6 +33,8 @@ pub struct ServicePlist<'a> {
     pub stderr: &'a Path,
     /// Set when the state directory is not the default one `launch` would use.
     pub state_dir: Option<&'a Path>,
+    /// Scheduled job: launchd starts it at these times only, and never relaunches it.
+    pub schedule: Option<&'a Schedule>,
 }
 
 const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n";
@@ -61,6 +63,26 @@ fn env(o: &mut String, state_dir: Option<&Path>) {
     }
 }
 
+fn schedule_keys(o: &mut String, s: &Schedule) {
+    if let Some(n) = s.every_s {
+        kv_int(o, "StartInterval", n);
+    }
+    if s.calendar.is_empty() {
+        return;
+    }
+    o.push_str("\t<key>StartCalendarInterval</key>\n\t<array>\n");
+    for e in &s.calendar {
+        o.push_str("\t\t<dict>\n");
+        for (k, v) in [("Minute", Some(e.minute)), ("Hour", e.hour), ("Day", e.day), ("Weekday", e.weekday), ("Month", e.month)] {
+            if let Some(v) = v {
+                o.push_str(&format!("\t\t\t<key>{k}</key>\n\t\t\t<integer>{v}</integer>\n"));
+            }
+        }
+        o.push_str("\t\t</dict>\n");
+    }
+    o.push_str("\t</array>\n");
+}
+
 /// KeepAlive per restart policy (Phase 0 verified all three).
 fn keepalive(o: &mut String, r: Restart) {
     match r {
@@ -77,8 +99,14 @@ pub fn service_plist(p: &ServicePlist<'_>) -> String {
     kv_str(&mut o, "Label", p.label);
     args(&mut o, &[&p.bin.display().to_string(), "launch", p.id]);
     env(&mut o, p.state_dir);
-    kv_bool(&mut o, "RunAtLoad", true);
-    keepalive(&mut o, p.restart);
+    kv_bool(&mut o, "RunAtLoad", p.schedule.is_none());
+    match p.schedule {
+        None => keepalive(&mut o, p.restart),
+        Some(s) => {
+            keepalive(&mut o, Restart::Never);
+            schedule_keys(&mut o, s);
+        }
+    }
     kv_int(&mut o, "ThrottleInterval", p.throttle_s);
     kv_int(&mut o, "ExitTimeOut", p.stop_timeout_s);
     kv_str(&mut o, "ProcessType", p.process_type);
@@ -362,6 +390,7 @@ mod tests {
             stdout: Path::new("/Users/u/srv/logs/asr/stdout.log"),
             stderr: Path::new("/Users/u/srv/logs/asr/stderr.log"),
             state_dir: None,
+            schedule: None,
         })
     }
 
@@ -417,6 +446,20 @@ mod tests {
         }
         let with_env = service_plist(&ServicePlist { state_dir: Some(Path::new("/tmp/a&b")), ..ServicePlistDefaults::get() });
         assert!(with_env.contains("<key>SERVICE_MANAGER_STATE_DIR</key>\n\t\t<string>/tmp/a&amp;b</string>"));
+        let sched = Schedule {
+            calendar: vec![crate::model::spec::CalendarEntry { minute: 10, hour: Some(4), day: None, weekday: Some(0), month: None }],
+            ..Default::default()
+        };
+        let job = service_plist(&ServicePlist { schedule: Some(&sched), ..ServicePlistDefaults::get() });
+        assert!(job.contains("<key>RunAtLoad</key>\n\t<false/>\n\t<key>KeepAlive</key>\n\t<false/>"), "{job}");
+        assert!(job.contains("<key>Minute</key>\n\t\t\t<integer>10</integer>\n\t\t\t<key>Hour</key>\n\t\t\t<integer>4</integer>\n\t\t\t<key>Weekday</key>"), "{job}");
+        let every = service_plist(&ServicePlist { schedule: Some(&Schedule { every_s: Some(3600), ..Default::default() }), ..ServicePlistDefaults::get() });
+        assert!(every.contains("<key>StartInterval</key>\n\t<integer>3600</integer>"), "{every}");
+        for (i, body) in [job, every].iter().enumerate() {
+            let f = d.join(format!("job{i}.plist"));
+            std::fs::write(&f, body).unwrap();
+            assert!(std::process::Command::new("/usr/bin/plutil").arg("-lint").arg("-s").arg(&f).status().unwrap().success());
+        }
         let controller = controller_plist("app.lishuyu.service-manager.controller", Path::new("/x/service-manager"), Path::new("/x/controller.log"), None);
         let f = d.join("controller.plist");
         std::fs::write(&f, &controller).unwrap();
@@ -439,6 +482,7 @@ mod tests {
                 stdout: Path::new("/o"),
                 stderr: Path::new("/e"),
                 state_dir: None,
+                schedule: None,
             }
         }
     }

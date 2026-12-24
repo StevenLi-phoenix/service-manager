@@ -273,6 +273,7 @@ fn services_view(h: &H, now: i64, only_node: Option<&str>) -> Result<Vec<Value>,
         out.push(json!({
             "id": s.id, "node": s.node, "declared": true, "desired": desired, "spec_revision": s.revision,
             "runtime": s.body.as_ref().and_then(|b| b.get("runtime")),
+            "schedule": s.body.as_ref().and_then(|b| b.get("schedule")),
         }));
     }
     for (node, rt) in &g.nodes {
@@ -294,6 +295,8 @@ fn services_view(h: &H, now: i64, only_node: Option<&str>) -> Result<Vec<Value>,
             o.insert("last_exit".into(), json!(st.last_exit));
             o.insert("started_at_ms".into(), json!(st.started_at_ms));
             o.insert("applied_revision".into(), json!(st.spec_revision));
+            o.insert("last_run_ms".into(), json!(st.last_run_ms));
+            o.insert("last_success_ms".into(), json!(st.last_success_ms));
             o.insert("status_ms".into(), json!(rt.snapshot_ms));
         }
     }
