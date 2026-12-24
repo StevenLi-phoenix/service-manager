@@ -408,7 +408,7 @@ pub async fn apply(core: &Rc<Core>, spec: &ServiceSpec) -> OpResult {
                     run_pre(spec).await?;
                     core.with_obs(id, |o| o.expect = Expect::Restart);
                 }
-                core.lc.bootout(&label).await?;
+                core.lc.bootout(&label).await.inspect_err(|_| forget_expected(core, id))?;
                 if let Some(p) = pid {
                     let st = ident(p).map(|i| i.start);
                     if !wait_gone(p, st, Duration::from_secs(spec.launchd.stop_timeout_s as u64 + 5)).await {
@@ -554,6 +554,14 @@ async fn run_now(core: &Rc<Core>, id: &str, runs_before: i64) -> OpResult {
     Err(OpError::error(format!("{id}: launchd did not start the run within 5 s")))
 }
 
+/// The exit announced with `Expect::Stop` / `Expect::Restart` is not coming (any more). Left in
+/// place it would pass off the next crash or failed job run as requested.
+fn forget_expected(core: &Core, id: &str) {
+    if let Some(e @ (Expect::Stop | Expect::Restart)) = core.with_obs(id, |o| std::mem::take(&mut o.expect)) {
+        log!(INFO, "launchd", "{id}: no exit seen for the requested {e:?}; the next exit counts as unexpected");
+    }
+}
+
 /// disable (persists across reboots) + bootout, then wait for the exit.
 pub async fn stop(core: &Rc<Core>, id: &str) -> OpResult {
     let label = core.cfg.label(id);
@@ -567,7 +575,7 @@ pub async fn stop(core: &Rc<Core>, id: &str) -> OpResult {
         log!(WARN, "launchd", "{id}: {e}");
     }
     if info.is_some() {
-        core.lc.bootout(&label).await?;
+        core.lc.bootout(&label).await.inspect_err(|_| forget_expected(core, id))?;
     }
     if let Some(p) = pid {
         let st = ident(p).map(|i| i.start);
@@ -584,9 +592,13 @@ pub async fn stop(core: &Rc<Core>, id: &str) -> OpResult {
         if core.obs_of(id).is_some_and(|o| o.pid == Some(p)) {
             core.record_exit(id, Exit { reason: "stopped".into(), ..Default::default() }, C, None);
         }
-    } else {
-        core.with_obs(id, |o| o.expect = Expect::Nothing);
     }
+    // A run that started since the last reconcile was never tracked: no exit will consume this,
+    // and its result must not be taken for a failed run once the schedule is on again.
+    if pid.is_some() {
+        jobs::skip(core, id);
+    }
+    forget_expected(core, id);
     reap_orphans(core, id);
     jobs::disarm(core, id);
     core.set_state(id, "not-loaded");
@@ -608,14 +620,14 @@ pub async fn restart(core: &Rc<Core>, id: &str) -> OpResult {
     refresh(core, id).await;
     let st = ident(old).map(|i| i.start);
     core.with_obs(id, |o| o.expect = Expect::Restart);
-    core.lc.kill("SIGTERM", &label).await?;
+    core.lc.kill("SIGTERM", &label).await.inspect_err(|_| forget_expected(core, id))?;
     let timeout = Duration::from_secs(spec.launchd.stop_timeout_s as u64 + 5);
     if !wait_gone(old, st, timeout).await {
         return Err(OpError::error(format!("{id}: pid {old} still running {} s after SIGTERM", timeout.as_secs())));
     }
     let mut new = wait_started(core, id, Some(old), Duration::from_secs(spec.launchd.throttle_s as u64 + 3)).await;
     if new.is_none() {
-        core.lc.kickstart(&label).await?;
+        core.lc.kickstart(&label).await.inspect_err(|_| forget_expected(core, id))?;
         new = wait_started(core, id, Some(old), Duration::from_secs(5)).await;
     }
     match new {

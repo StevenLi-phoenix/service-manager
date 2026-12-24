@@ -6,6 +6,9 @@
 //!   columns and a snapshot. launchctl is replaced by /usr/bin/true, so nothing is loaded.
 //! - `failed_apply_is_retried` (macOS): a reload refused by `stop.pre` puts the previous plist
 //!   back, so applying the same declaration again reloads instead of reporting "unchanged".
+//! - `job_results_are_reported_after_stopping_an_unseen_run`, `job_results_are_reported_after_a_failed_restart`,
+//!   `crash_after_a_failed_restart_is_reported`
+//!   (macOS, fake launchctl): a stop/restart that sees no exit does not swallow the next one.
 //! - `launchd_end_to_end` (macOS, #[ignore]): a real LaunchAgent with a temporary
 //!   `app.lishuyu.service-manager.p1test.<rand>` label: start, restart, stop, remove.
 //! - `scheduled_job_end_to_end` (macOS, #[ignore], ~2 min): a real job with `every_s = 60`: not run at load,
@@ -394,4 +397,149 @@ fn scheduled_job_end_to_end() {
     hub.wait_event("job.disabled", &id, Duration::from_secs(10));
     hub.command(5, json!({"kind": "remove_service", "id": id}));
     assert_eq!(hub.result(5, Duration::from_secs(20))["status"], "ok", "{}", a.log());
+}
+
+/// Fake launchctl for one job `<id>`: state in files under `d` (`pid` = a running launch, `runs`,
+/// `gone` = not loaded; with `kill-fails`, `kill` answers like launchd does without a process; with
+/// `kickstart-fails`, `kickstart` errors).
+/// kickstart runs the real `launch` of the job to its end, like a run shorter than a poll.
+#[cfg(target_os = "macos")]
+fn fake_job_launchctl(name: &str, id: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("sm-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("gone"), "").unwrap();
+    std::fs::write(dir.join("runs"), "0").unwrap();
+    let d = dir.display();
+    let lc = dir.join("launchctl");
+    let script = format!(
+        r#"#!/bin/sh
+alive() {{ [ -s {d}/pid ] && kill -0 "$(cat {d}/pid)" 2>/dev/null; }}
+case "$1" in
+ print) [ -f {d}/gone ] && exit 113
+  printf 'x = {{\n\tstate = x\n\truns = %s\n' "$(cat {d}/runs)"
+  alive && printf '\tpid = %s\n' "$(cat {d}/pid)"
+  printf '}}\n';;
+ list) printf 'PID\tStatus\tLabel\n'; [ -f {d}/gone ] || printf '%s\t0\tapp.lishuyu.service-manager.{id}\n' "$(alive && cat {d}/pid || echo -)";;
+ bootout) touch {d}/gone; alive && kill "$(cat {d}/pid)";;
+ bootstrap) rm -f {d}/gone {d}/pid; echo 0 > {d}/runs;;
+ kill) [ -f {d}/kill-fails ] && {{ echo 'No process to signal.' >&2; exit 3; }}; alive && kill "$(cat {d}/pid)";;
+ kickstart) [ -f {d}/kickstart-fails ] && {{ echo 'injected' >&2; exit 5; }}; SERVICE_MANAGER_STATE_DIR="$(cat {d}/state)" {BIN} launch {id} 2>/dev/null
+  echo $(($(cat {d}/runs) + 1)) > {d}/runs;;
+esac
+exit 0
+"#
+    );
+    std::fs::write(&lc, script).unwrap();
+    std::fs::set_permissions(&lc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (dir, lc)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn job_results_are_reported_after_stopping_an_unseen_run() {
+    let hub = FakeHub::start();
+    let (dir, lc) = fake_job_launchctl("unseen", "backup");
+    let mut a = Controller::prepare("unseen", &hub.url, &format!("launchctl = \"{}\"\nbin = \"{BIN}\"\n", lc.display()));
+    std::fs::write(dir.join("state"), a.state().display().to_string()).unwrap();
+    a.spawn();
+    let spec = json!({
+        "id": "backup", "node": "test", "runtime": "launchd",
+        "exec": {"argv": ["/bin/sh", "-c", "exit 3"], "env": {"PATH": "/usr/bin:/bin"}},
+        "launchd": {"restart": "always", "throttle_s": 1, "stop_timeout_s": 2, "process_type": "Standard"},
+        "schedule": {"every_s": 3600},
+        "logs": {"gate": false},
+    });
+    hub.command(1, json!({"kind": "apply_service", "spec": spec, "revision": 1}));
+    assert_eq!(hub.result(1, Duration::from_secs(20))["output"]["result"]["action"], "scheduled", "{}", a.log());
+
+    // launchd starts a run; it is stopped before the 60 s reconcile has seen its pid.
+    let mut run = std::process::Command::new("/bin/sleep").arg("120").spawn().unwrap();
+    std::fs::write(dir.join("pid"), run.id().to_string()).unwrap();
+    let started_ms = now_ms();
+    let svc = a.state().join("services/backup");
+    let killed = json!({"launch_pid": run.id(), "started_ms": started_ms, "ended_ms": started_ms + 1, "code": null, "signal": 15, "error": null});
+    std::fs::write(svc.join("last_run.json"), killed.to_string()).unwrap(); // what `launch` leaves when stopped
+    let reaper = std::thread::spawn(move || run.wait());
+    hub.command(2, json!({"kind": "stop", "id": "backup"}));
+    assert_eq!(hub.result(2, Duration::from_secs(20))["status"], "ok", "{}", a.log());
+    let _ = reaper.join();
+    let obs: serde_json::Value = serde_json::from_slice(&std::fs::read(svc.join("observed.json")).unwrap()).unwrap();
+    assert_eq!(obs["job"]["last_run_ms"], started_ms, "the stopped run counts as handled, not as a failure to report: {obs}");
+
+    // Enabled again; from here on launchd runs it on its own and it fails between two reconciles.
+    hub.command(3, json!({"kind": "apply_service", "spec": spec, "revision": 2}));
+    assert_eq!(hub.result(3, Duration::from_secs(20))["output"]["result"]["action"], "scheduled", "{}", a.log());
+    assert!(std::process::Command::new(&lc).args(["kickstart", "x"]).status().unwrap().success());
+    let failed = hub.wait_event("job.failed", "backup", Duration::from_secs(80));
+    assert_eq!(failed["data"]["exit_code"], 3, "{failed}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn job_results_are_reported_after_a_failed_restart() {
+    let hub = FakeHub::start();
+    let (dir, lc) = fake_job_launchctl("ksfail", "backup");
+    let mut a = Controller::prepare("ksfail", &hub.url, &format!("launchctl = \"{}\"\nbin = \"{BIN}\"\n", lc.display()));
+    std::fs::write(dir.join("state"), a.state().display().to_string()).unwrap();
+    a.spawn();
+    let spec = json!({
+        "id": "backup", "node": "test", "runtime": "launchd",
+        "exec": {"argv": ["/bin/sh", "-c", "exit 3"], "env": {"PATH": "/usr/bin:/bin"}},
+        "launchd": {"restart": "always", "throttle_s": 1, "stop_timeout_s": 2, "process_type": "Standard"},
+        "schedule": {"every_s": 3600},
+        "logs": {"gate": false},
+    });
+    hub.command(1, json!({"kind": "apply_service", "spec": spec, "revision": 1}));
+    assert_eq!(hub.result(1, Duration::from_secs(20))["status"], "ok", "{}", a.log());
+
+    // The running run is ended for the restart, then launchd refuses to start the new one.
+    let mut run = std::process::Command::new("/bin/sleep").arg("120").spawn().unwrap();
+    std::fs::write(dir.join("pid"), run.id().to_string()).unwrap();
+    std::fs::write(dir.join("kickstart-fails"), "").unwrap();
+    let reaper = std::thread::spawn(move || run.wait());
+    hub.command(2, json!({"kind": "restart", "id": "backup"}));
+    assert_eq!(hub.result(2, Duration::from_secs(30))["status"], "error", "{}", a.log());
+    let _ = reaper.join();
+    std::fs::remove_file(dir.join("kickstart-fails")).unwrap();
+
+    assert!(std::process::Command::new(&lc).args(["kickstart", "x"]).status().unwrap().success());
+    let failed = hub.wait_event("job.failed", "backup", Duration::from_secs(80));
+    assert_eq!(failed["data"]["exit_code"], 3, "{failed}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn crash_after_a_failed_restart_is_reported() {
+    let hub = FakeHub::start();
+    let (dir, lc) = fake_job_launchctl("killfail", "websvc");
+    let mut a = Controller::prepare("killfail", &hub.url, &format!("launchctl = \"{}\"\nbin = \"{BIN}\"\n", lc.display()));
+    a.spawn();
+    let spec = json!({
+        "id": "websvc", "node": "test", "runtime": "launchd",
+        "exec": {"argv": ["/bin/sleep", "120"], "env": {"PATH": "/usr/bin:/bin"}},
+        "launchd": {"restart": "always", "throttle_s": 1, "stop_timeout_s": 2, "process_type": "Standard"},
+        "logs": {"gate": false},
+    });
+    let mut run = std::process::Command::new("/bin/sleep").arg("120").spawn().unwrap();
+    let pid = run.id();
+    // The fake bootstrap clears `pid`; put the running process back while apply waits for it.
+    hub.command(1, json!({"kind": "apply_service", "spec": spec, "revision": 1}));
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(dir.join("pid"), pid.to_string()).unwrap();
+    assert_eq!(hub.result(1, Duration::from_secs(20))["status"], "ok", "{}", a.log());
+    hub.wait_event("service.started", "websvc", Duration::from_secs(20));
+
+    std::fs::write(dir.join("kill-fails"), "").unwrap();
+    hub.command(2, json!({"kind": "restart", "id": "websvc"}));
+    assert_eq!(hub.result(2, Duration::from_secs(20))["status"], "error", "{}", a.log());
+
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    let _ = run.wait();
+    let crashed = hub.wait_event("service.crashed", "websvc", Duration::from_secs(10));
+    assert_eq!(crashed["data"]["signal"], 9, "{crashed}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
