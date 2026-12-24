@@ -6,6 +6,7 @@
 //!   columns and a snapshot. launchctl is replaced by /usr/bin/true, so nothing is loaded.
 //! - `failed_apply_is_retried` (macOS): a reload refused by `stop.pre` puts the previous plist
 //!   back, so applying the same declaration again reloads instead of reporting "unchanged".
+//! - `failed_reload_leaves_the_old_version_running_or_says_it_is_down` (macOS, fake launchctl).
 //! - `launchd_end_to_end` (macOS, #[ignore]): a real LaunchAgent with a temporary
 //!   `app.lishuyu.service-manager.p1test.<rand>` label: start, restart, stop, remove.
 //! - `scheduled_job_end_to_end` (macOS, #[ignore], ~2 min): a real job with `every_s = 60`: not run at load,
@@ -321,6 +322,72 @@ fn failed_apply_is_retried() {
     assert!(plist.exists());
     let _ = job.kill();
     let _ = job.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `bootout` worked, then launchd refuses to load the new version.
+#[cfg(target_os = "macos")]
+#[test]
+fn failed_reload_leaves_the_old_version_running_or_says_it_is_down() {
+    use std::os::unix::fs::PermissionsExt;
+    let hub = FakeHub::start();
+    let dir = std::env::temp_dir().join(format!("sm-reload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = dir.display();
+    let lc = dir.join("launchctl");
+    // Loaded = `pid` exists. `fail-once` / `fail` make bootstrap answer like launchd's EIO.
+    std::fs::write(
+        &lc,
+        format!(
+            r#"#!/bin/sh
+case "$1" in
+ print) [ -f {d}/pid ] || exit 113; printf 'x = {{\n\tstate = running\n\tpid = %s\n}}\n' "$(cat {d}/pid)";;
+ list) printf 'PID\tStatus\tLabel\n'; [ -f {d}/pid ] && printf '%s\t0\tapp.lishuyu.service-manager.websvc\n' "$(cat {d}/pid)";;
+ bootout) kill "$(cat {d}/pid)"; rm {d}/pid;;
+ bootstrap) if [ -f {d}/fail ] || rm {d}/fail-once 2>/dev/null; then echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; fi
+  /bin/sleep 300 >/dev/null 2>&1 & echo $! > {d}/pid;;
+esac
+exit 0
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&lc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut a = Controller::prepare("reload", &hub.url, &format!("launchctl = \"{}\"\nbin = \"/opt/sm/service-manager\"\n", lc.display()));
+    a.spawn();
+    let spec = |throttle: u32| {
+        json!({
+            "id": "websvc", "node": "test", "runtime": "launchd",
+            "exec": {"argv": ["/bin/sleep", "300"], "env": {"PATH": "/usr/bin:/bin"}},
+            "launchd": {"restart": "always", "throttle_s": throttle, "stop_timeout_s": 2, "process_type": "Standard"},
+            "logs": {"gate": false},
+        })
+    };
+    hub.command(1, json!({"kind": "apply_service", "spec": spec(1), "revision": 1}));
+    assert_eq!(hub.result(1, Duration::from_secs(20))["status"], "ok", "{}", a.log());
+
+    // Refused once: the version that ran before comes back.
+    std::fs::write(dir.join("fail-once"), "").unwrap();
+    hub.command(2, json!({"kind": "apply_service", "spec": spec(2), "revision": 2}));
+    let r = hub.result(2, Duration::from_secs(30));
+    assert_eq!(r["status"], "error", "{r}");
+    assert!(r["message"].as_str().unwrap().contains("previous version is loaded again"), "{r}");
+    assert!(dir.join("pid").exists(), "the service was left down\n{}", a.log());
+    let plist = std::fs::read_to_string(a.dir.join("LaunchAgents/app.lishuyu.service-manager.websvc.plist")).unwrap();
+    assert!(plist.contains("<key>ThrottleInterval</key>\n\t<integer>1</integer>"), "{plist}");
+
+    // Refused every time: the service is down, and the hub hears of it.
+    std::fs::write(dir.join("fail"), "").unwrap();
+    hub.command(3, json!({"kind": "apply_service", "spec": spec(3), "revision": 3}));
+    let r = hub.result(3, Duration::from_secs(30));
+    assert_eq!(r["status"], "error", "{r}");
+    assert!(r["message"].as_str().unwrap().contains("is down"), "{r}");
+    let ev = hub.wait_event("service.not_loaded", "websvc", Duration::from_secs(80));
+    assert_eq!(ev["severity"], "error", "{ev}");
+    // Remembered on disk: neither the next reconcile nor a controller restart reports it again.
+    let obs: serde_json::Value = serde_json::from_slice(&std::fs::read(a.state().join("services/websvc/observed.json")).unwrap()).unwrap();
+    assert_eq!(obs["missing"], true, "{obs}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -185,7 +185,7 @@ trait Runtime {
 | 注册并启动 | 写 plist（原子替换）→ `launchctl enable` → `launchctl bootstrap gui/$UID <plist>` |
 | 停止（期望状态 stopped） | `launchctl disable`（持久化到 launchd 的覆盖库，重启后仍停）→ `launchctl bootout`（立即返回，停止在后台进行；以 kqueue 退出事件为准）。被 disable 的作业 `bootstrap` 会失败（错误 5），所以启动前总是先 `enable` |
 | 重启 | `launchctl kill SIGTERM gui/$UID/<label>`，等 kqueue 收到退出，KeepAlive 拉起新进程；排空型服务先过前置条件检查（§10.4） |
-| 更新声明 | plist 有变化才 `bootout` + `bootstrap`；只改 argv/env/secret 时 plist 不变，重启即可（`service-manager launch` 每次启动都重读 `launch.json`） |
+| 更新声明 | plist 有变化才 `bootout` + `bootstrap`（新版本加载失败就把旧版本加载回来，并返回错误）；只改 argv/env/secret 时 plist 不变，重启即可（`service-manager launch` 每次启动都重读 `launch.json`） |
 | 注销 | `bootout`，删 plist 与 `launch.json`，保留日志 |
 
 Phase 0 实测（[evidence/phase0-launchd.md](./evidence/phase0-launchd.md)）：`kickstart -k` 发 SIGTERM 并同步等待，超过 `ExitTimeOut` 后 SIGKILL 主进程；`launchctl kill` 只把信号发给主进程；launchd 对进程组的其余成员只补发一次 SIGTERM，不 SIGKILL——忽略 SIGTERM 的子进程会成为孤儿。`launch` 因此自己执行停止超时，并在启动时清理上一轮的遗留进程（§2.3）。
@@ -447,7 +447,7 @@ CloudEvents 1.0.2，structured JSON 模式；按规范手写约 30 行 serde 结
 |---|---|
 | `node.online` / `offline` / `rebooted` / `clock_skew` / `session_missing` / `oom_kill` | hub / controller |
 | `service.registered` / `updated` / `unregistered` | hub |
-| `service.started` / `stopped` / `crashed` / `restarted` | controller（`stopped` 只用于期望内的停止；非预期退出是 `crashed`） |
+| `service.started` / `stopped` / `crashed` / `restarted` / `not_loaded` | controller（`stopped` 只用于期望内的停止；非预期退出是 `crashed`；`not_loaded` 是期望运行但 launchd 里没有这个作业，每次中断报一次） |
 | `health.failed` / `recovered` | controller |
 | `resource.threshold` / `recovered` | hub |
 | `deployment.started` / `completed` / `failed` / `rolled_back` | controller |

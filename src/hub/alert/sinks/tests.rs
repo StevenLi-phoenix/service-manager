@@ -275,6 +275,7 @@ fn payload_shapes_and_filters() {
     assert!(outbound(&log_err) && silenced(&sil, &log_err));
     assert!(!silenced(&sil, &fired), "alert.* is silenced by the engine, not here");
     assert!(!outbound(&Event::new("health.failed", "/x", Severity::Error)));
+    assert!(outbound(&Event::new("service.not_loaded", "/x", Severity::Error)), "no alert rule covers it");
     assert!(!outbound(&Event::new("service.started", "/x", Severity::Info)));
     assert!(outbound(&Event::new("node.oom_kill", "/x", Severity::Error)));
     assert!(!notify_wants(&log_err), "warning-level plain events stay off the phone");

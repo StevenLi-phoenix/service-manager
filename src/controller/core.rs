@@ -49,6 +49,9 @@ pub struct Obs {
     pub container: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<super::jobs::JobObs>,
+    /// `service.not_loaded` was reported and the service has not been loaded since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
     #[serde(skip)]
     pub crashes: VecDeque<i64>,
     #[serde(skip)]

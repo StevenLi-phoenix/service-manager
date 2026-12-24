@@ -289,6 +289,11 @@ pub async fn reconcile(core: &Rc<Core>) {
         };
         match entry {
             Some(e) => {
+                if obs.missing {
+                    log!(INFO, "launchd", "{id}: loaded again");
+                    core.with_obs(&id, |o| o.missing = false);
+                    core.save_obs(&id);
+                }
                 if old_gone && e.pid != obs.pid {
                     log!(WARN, "launchd", "{id}: reconcile found a missed exit of pid {:?}", obs.pid);
                     let exit = missed(e.status);
@@ -312,10 +317,27 @@ pub async fn reconcile(core: &Rc<Core>) {
                 if core.obs_of(&id).is_some_and(|o| o.pid.is_none()) {
                     core.set_state(&id, "not-loaded");
                 }
+                report_not_loaded(core, &id).await;
             }
         }
     }
     jobs::check_overdue(core);
+}
+
+/// A service that should run is not in launchd: a reload that failed half-way, a `bootout` by hand, a
+/// login item switched off. launchd will never start it, and with no process there is no exit to
+/// report either. Once per outage.
+async fn report_not_loaded(core: &Core, id: &str) {
+    let wanted = core.spec_of(id).is_some_and(|s| s.desired == Desired::Running) && core.obs_of(id).is_some_and(|o| !o.missing);
+    // An operation in progress unloads and loads on its own; the list may also be older than its end.
+    let lock = core.lock(id);
+    let Ok(_g) = lock.try_lock() else { return };
+    if !wanted || !matches!(core.lc.print(&core.cfg.label(id)).await, Ok(None)) {
+        return;
+    }
+    core.with_obs(id, |o| o.missing = true);
+    core.svc_event("service.not_loaded", Severity::Error, id, C, json!({"desired": "running", "hint": "launchd does not have this service; start it or apply its declaration again"}));
+    core.save_obs(id);
 }
 
 /// Copytruncate rotation of every launchd service's logs (or one), off the main thread.
@@ -465,6 +487,9 @@ pub async fn apply(core: &Rc<Core>, spec: &ServiceSpec) -> OpResult {
                 restore(&plist_path, old_plist.as_deref(), 0o644);
             }
             log!(WARN, "launchd", "{id}: apply failed, previous plist/launch.json restored so the next apply retries");
+            if info.is_some() && old_plist.is_some() && matches!(core.lc.print(&label).await, Ok(None)) {
+                return Err(reload_previous(core, id, &plist_path, e).await);
+            }
             return Err(e);
         }
     };
@@ -479,6 +504,25 @@ pub async fn apply(core: &Rc<Core>, spec: &ServiceSpec) -> OpResult {
         "pid": obs.pid,
         "state": obs.state,
     }))
+}
+
+/// The old job was booted out but the new one could not be loaded: load the previous version (its
+/// files are back in place) rather than leave the service down. Returns `e` with what came of it.
+async fn reload_previous(core: &Rc<Core>, id: &str, plist: &std::path::Path, e: OpError) -> OpError {
+    let label = core.cfg.label(id);
+    let outcome = match core.lc.bootstrap(&label, plist).await {
+        Ok(()) => {
+            if !jobs::is_job(core, id) {
+                wait_started(core, id, None, Duration::from_secs(5)).await;
+            }
+            "the previous version is loaded again".to_string()
+        }
+        Err(e2) => format!("the service is down: loading the previous version failed too ({e2})"),
+    };
+    // The exit this apply asked for is over; the next one is not requested.
+    core.with_obs(id, |o| o.expect = Expect::Nothing);
+    log!(WARN, "launchd", "{id}: {outcome}");
+    OpError { status: e.status, msg: format!("{}; {outcome}", e.msg) }
 }
 
 /// Puts back a file's previous contents (or removes it if it did not exist).
