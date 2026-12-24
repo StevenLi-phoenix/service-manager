@@ -140,12 +140,20 @@ impl Rule {
 
     /// What the rule watches, independent of thresholds and durations. A condition opened under a
     /// different selector (another metric, other event types) no longer belongs to this rule.
-    /// Changing only `value`, `for`, severity or summary keeps existing conditions.
+    /// Changing only `value`, `for`, severity or summary keeps existing conditions. Event-state rules
+    /// grouped by `data.<key>` include that grouping: an event that closes a condition finds it by its
+    /// labels, so one opened under another grouping could never be closed.
     pub fn selector(&self) -> String {
         match &self.kind {
             RuleKind::Threshold(t) => format!("threshold:{}/{}", t.metric, t.divide_by.as_deref().unwrap_or("")),
             RuleKind::EventCount { types, .. } => format!("event_count:{}", types.join(",")),
-            RuleKind::EventState { open, resolve, .. } => format!("event_state:{}|{}", open.join(","), resolve.join(",")),
+            RuleKind::EventState { open, resolve, group_by, .. } => {
+                let mut s = format!("event_state:{}|{}", open.join(","), resolve.join(","));
+                if group_by.iter().any(|g| g.starts_with("data.")) {
+                    s.push_str(&format!("|{}", group_by.join(",")));
+                }
+                s
+            }
             RuleKind::Absence { target: AbsenceTarget::Frames, .. } => "absence:frames".into(),
             RuleKind::Absence { target: AbsenceTarget::Events(t), .. } => format!("absence:events:{}", t.join(",")),
         }
@@ -479,7 +487,9 @@ pub fn defaults() -> Vec<Rule> {
             alert: "health-failed".into(),
             severity: Error,
             summary: "Health check failing".into(),
-            kind: RuleKind::EventState { open: strs(&["health.failed"]), resolve: strs(&["health.recovered"]), for_ms: 0, group_by: strs(&["node", "service", "data.check"]) },
+            // `data.source` is the check (`health:<service>:<index>`, or the node source's id): a service
+            // or a node can have several, and each fails and recovers on its own.
+            kind: RuleKind::EventState { open: strs(&["health.failed"]), resolve: strs(&["health.recovered"]), for_ms: 0, group_by: strs(&["node", "service", "data.source"]) },
         },
         Rule {
             id: "job-failed".into(),
@@ -497,7 +507,9 @@ pub fn defaults() -> Vec<Rule> {
             alert: "source-unavailable".into(),
             severity: Warning,
             summary: "Information source failing for 5 min".into(),
-            kind: RuleKind::EventState { open: strs(&["source.unavailable"]), resolve: strs(&["source.recovered"]), for_ms: 5 * MINUTE, group_by: strs(&["node", "source"]) },
+            // Not the event's own `source`: that path ends in the kind, which all http (log, cert, ...)
+            // sources of a node share.
+            kind: RuleKind::EventState { open: strs(&["source.unavailable"]), resolve: strs(&["source.recovered"]), for_ms: 5 * MINUTE, group_by: strs(&["node", "data.source"]) },
         },
         Rule {
             id: "data-stale".into(),

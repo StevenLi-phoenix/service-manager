@@ -261,6 +261,47 @@ fn event_state_health_and_node_offline_for() {
     assert_eq!(out[0].node.as_deref(), Some("phm"));
 }
 
+/// The payloads of `sources::health` and `sources::core`: `data.source` names the check or source.
+fn source_ev(db: &Connection, ty: &str, service: Option<&str>, source: &str, t: i64) -> Event {
+    let sev = if ty.ends_with("recovered") { Severity::Info } else { Severity::Error };
+    let mut e = store_ev(db, ty, Some("phm"), service, sev, t);
+    e.source = "/service-manager/phm/http".into();
+    e.data = json!({"check": {"kind": "http", "target": format!("https://{source}/")}, "index": 0, "kind": "http", "source": source});
+    e
+}
+
+/// Two checks (or two sources) of one node fail; one recovers. The other is still down and must
+/// have, and keep, an alert of its own.
+#[test]
+fn every_failing_check_and_source_has_its_own_alert() {
+    for (service, open, close, wait) in [
+        (None, "health.failed", "health.recovered", 0),
+        (Some("api"), "health.failed", "health.recovered", 0),
+        (None, "source.unavailable", "source.recovered", 5 * M),
+    ] {
+        let db = db();
+        let mut e = engine(&db, rules::defaults());
+        for (src, t) in [("site-a", T0), ("site-b", T0 + S)] {
+            let ev = source_ev(&db, open, service, src, t);
+            e.on_event_at(&db, &ev, t);
+        }
+        e.tick_at(&db, T0 + S + wait);
+        let out = e.tick_at(&db, T0 + 31 * S + wait);
+        assert_eq!(types(&out), vec!["alert.fired"], "{open} {service:?}");
+        assert_eq!(out[0].data["count"], 2, "{open} {service:?}: one notification lists both: {}", out[0].data);
+
+        let t = T0 + 10 * M;
+        let rec = source_ev(&db, close, service, "site-a", t);
+        let out = e.on_event_at(&db, &rec, t);
+        assert_eq!(types(&out), vec!["alert.resolved"]);
+        assert_eq!(out[0].data["labels"]["source"], "site-a");
+        let list = e.list_at(&db, t);
+        let firing: Vec<&Value> = list.as_array().unwrap().iter().filter(|a| a["state"] == "firing").collect();
+        assert_eq!(firing.len(), 1, "{open} {service:?}: site-b is still down: {list}");
+        assert_eq!(firing[0]["labels"]["source"], "site-b");
+    }
+}
+
 #[test]
 fn delayed_events_are_marked() {
     let db = db();
@@ -710,5 +751,28 @@ fn old_condition_rows_migrate() {
     let e = engine(&db, rules::defaults());
     assert_eq!(e.conds.len(), 1);
     let sel: Option<String> = db.query_row("SELECT selector FROM alert_conditions", [], |r| r.get(0)).unwrap();
-    assert_eq!(sel.as_deref(), Some("event_state:health.failed|health.recovered"));
+    assert_eq!(sel.as_deref(), Some("event_state:health.failed|health.recovered|node,service,data.source"));
+}
+
+#[test]
+fn conditions_from_before_per_source_grouping_are_closed() {
+    // Opened by a hub that grouped health checks by node and service only: no event can close it now.
+    let db = db();
+    let mut e = engine(&db, rules::defaults());
+    let labels: Labels = vec![("node".into(), "phm".into())];
+    let failed = store_ev(&db, "health.failed", Some("phm"), None, Severity::Error, T0); // no data.source
+    e.on_event_at(&db, &failed, T0);
+    assert_eq!(types(&e.tick_at(&db, T0 + 30 * S)), vec!["alert.fired"]);
+    let off = store_ev(&db, "node.offline", Some("server"), None, Severity::Error, T0);
+    e.on_event_at(&db, &off, T0);
+    drop(e);
+    db.execute("UPDATE alert_conditions SET selector = 'event_state:health.failed|health.recovered' WHERE rule_id = 'health-failed'", []).unwrap();
+
+    let mut e = AlertEngine::with_rules(&db, rules::defaults(), T0 + M, false).unwrap();
+    let out = e.tick_at(&db, T0 + M);
+    let r = only(&out, "alert.resolved");
+    assert_eq!(r.len(), 1, "{:?}", types(&out));
+    assert_eq!(r[0].correlationid.as_deref(), Some(fingerprint("health-failed", &labels).as_str()));
+    assert_eq!(r[0].data["reason"], "rule_changed");
+    assert_eq!(e.conds.len(), 1, "other rules keep their conditions across the upgrade");
 }
