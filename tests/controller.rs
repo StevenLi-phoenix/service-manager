@@ -21,7 +21,6 @@ use std::time::Duration;
 use controller_util::*;
 #[cfg(target_os = "macos")]
 use base64::Engine;
-#[cfg(target_os = "macos")]
 use serde_json::json;
 
 #[test]
