@@ -6,6 +6,8 @@
 //!   columns and a snapshot. launchctl is replaced by /usr/bin/true, so nothing is loaded.
 //! - `failed_apply_is_retried` (macOS): a reload refused by `stop.pre` puts the previous plist
 //!   back, so applying the same declaration again reloads instead of reporting "unchanged".
+//! - `failures_reported_before_a_restart_are_closed_after_it`: `health.recovered` / `source.recovered`
+//!   follow a reported failure across a controller restart and the removal of its check.
 //! - `launchd_end_to_end` (macOS, #[ignore]): a real LaunchAgent with a temporary
 //!   `app.lishuyu.service-manager.p1test.<rand>` label: start, restart, stop, remove.
 //! - `scheduled_job_end_to_end` (macOS, #[ignore], ~2 min): a real job with `every_s = 60`: not run at load,
@@ -19,7 +21,6 @@ use std::time::Duration;
 use controller_util::*;
 #[cfg(target_os = "macos")]
 use base64::Engine;
-#[cfg(target_os = "macos")]
 use serde_json::json;
 
 #[test]
@@ -273,6 +274,74 @@ fn spooled_batches_replay_in_order_after_a_hub_outage() {
     let live = g.pushes.last().unwrap();
     assert!(live["snapshot"].is_object());
     assert!(a.log().contains("retrying in"), "{}", a.log());
+}
+
+/// The hub keeps an alert open until the controller says it is over, so a failure that ends while
+/// the controller is down, or whose check is removed, must still be closed.
+#[test]
+fn failures_reported_before_a_restart_are_closed_after_it() {
+    let hub = FakeHub::start();
+    let mut a = Controller::prepare("carry", &hub.url, "launchctl = \"/usr/bin/true\"\nbin = \"/opt/sm/service-manager\"\n");
+    let d = a.dir.clone();
+    // `site`: unhealthy until the file exists. `gone`: same, but removed while failing.
+    // `cert`: the source itself fails (no such binary) until the file exists.
+    let node = |ids: &[&str]| {
+        let all = [
+            json!({"id": "site", "kind": "command", "interval_s": 1, "config": {"argv": ["/bin/test", "-f", d.join("site-ok")], "failure_threshold": 1}}),
+            json!({"id": "gone", "kind": "command", "interval_s": 1, "config": {"argv": ["/bin/test", "-f", d.join("never")], "failure_threshold": 1}}),
+            json!({"id": "probe", "kind": "command", "interval_s": 1, "config": {"argv": [d.join("probe")]}}),
+        ];
+        json!({"node": "test", "sources": all.into_iter().filter(|s| ids.contains(&s["id"].as_str().unwrap())).collect::<Vec<_>>()})
+    };
+    let count = |ty: &str, src: &str| hub.events().iter().filter(|e| e["type"] == ty && e["data"]["source"] == src).count();
+    let wait = |ty: &str, src: &str| {
+        let t0 = std::time::Instant::now();
+        while count(ty, src) == 0 {
+            assert!(t0.elapsed() < Duration::from_secs(15), "no {ty} for {src}; events: {:?}", hub.events().iter().map(|e| (e["type"].clone(), e["data"]["source"].clone())).collect::<Vec<_>>());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    a.spawn();
+    hub.command(1, json!({"kind": "apply_node", "spec": node(&["site", "gone", "probe"]), "revision": 1}));
+    assert_eq!(hub.result(1, Duration::from_secs(10))["status"], "ok");
+    wait("health.failed", "site");
+    wait("health.failed", "gone");
+    wait("source.unavailable", "probe");
+
+    // Everything is repaired while the controller is down.
+    a.stop();
+    std::fs::write(d.join("site-ok"), "").unwrap();
+    std::os::unix::fs::symlink("/usr/bin/true", d.join("probe")).unwrap();
+    a.spawn();
+    wait("health.recovered", "site");
+    wait("source.recovered", "probe");
+
+    // The declaration drops a check that is still failing.
+    assert_eq!(count("health.recovered", "gone"), 0);
+    hub.command(2, json!({"kind": "apply_node", "spec": node(&["site", "probe"]), "revision": 2}));
+    assert_eq!(hub.result(2, Duration::from_secs(10))["status"], "ok");
+    wait("health.recovered", "gone");
+
+    // A service is stopped on purpose while unhealthy: that ends the failure too, and a stopped
+    // service is not checked.
+    let svc = json!({
+        "id": "websvc", "node": "test", "runtime": "launchd", "exec": {"argv": ["/bin/sleep", "60"]},
+        "health": [{"kind": "command", "argv": ["/bin/test", "-f", d.join("never")], "interval_s": 1, "failure_threshold": 1}],
+        "logs": {"gate": false},
+    });
+    hub.command(3, json!({"kind": "apply_service", "spec": svc, "revision": 3}));
+    wait("health.failed", "health:websvc:0");
+    hub.command(4, json!({"kind": "stop", "id": "websvc"}));
+    wait("health.recovered", "health:websvc:0");
+    let failures = count("health.failed", "health:websvc:0");
+
+    // Closed once: another restart has nothing left to close.
+    a.stop();
+    a.spawn();
+    let n = hub.st.lock().unwrap().pushes.len();
+    hub.wait_pushes(n + 5, Duration::from_secs(20));
+    assert_eq!((count("health.recovered", "site"), count("source.recovered", "probe"), count("health.recovered", "gone")), (1, 1, 1));
+    assert_eq!((count("health.recovered", "health:websvc:0"), count("health.failed", "health:websvc:0")), (1, failures));
 }
 
 #[cfg(target_os = "macos")]

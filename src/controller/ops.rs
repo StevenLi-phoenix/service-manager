@@ -171,7 +171,8 @@ pub async fn remove(core: &Rc<Core>, id: &str) -> OpResult {
 }
 
 /// Start/stop also record the new desired state in the cached declaration, so the snapshot
-/// shows a stopped service as stopped on purpose (not as drift) until the next apply.
+/// shows a stopped service as stopped on purpose (not as drift) until the next apply, and turn its
+/// health checks off and on with it: a stopped service is not unhealthy.
 fn set_desired(core: &Core, id: &str, d: Desired) {
     let saved = {
         let mut svcs = core.svcs.borrow_mut();
@@ -183,6 +184,7 @@ fn set_desired(core: &Core, id: &str, d: Desired) {
         (s.spec.clone(), s.revision)
     };
     let _ = core.save_spec(&saved.0, saved.1);
+    core.sources.borrow_mut().apply_service(&saved.0, core.log_input(&saved.0));
 }
 
 pub async fn start(core: &Rc<Core>, id: &str) -> OpResult {

@@ -4,9 +4,11 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::Emit;
@@ -45,13 +47,82 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A reported failure whose closing event (`health.recovered` / `source.recovered`) is still due.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct OpenFailure {
+    /// `health.recovered` or `source.recovered`.
+    closes_with: String,
+    /// `Ctx::id` and `Ctx::kind` of the source.
+    source: String,
+    kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    service: Option<String>,
+}
+
+/// The failures the hub was told about and not yet told are over. The hub keeps an alert open (and
+/// ignores further failures of the same check) until it gets the closing event, so this outlives
+/// the check's task and, in `path`, the controller.
+#[derive(Default)]
+struct OpenFailures {
+    path: Option<PathBuf>,
+    list: Vec<OpenFailure>,
+}
+
+impl OpenFailures {
+    fn save(&self) {
+        let Some(p) = &self.path else { return };
+        if let Err(e) = serde_json::to_vec(&self.list).map_err(std::io::Error::other).and_then(|b| crate::controller::fsutil::write_atomic(p, &b, 0o600)) {
+            crate::log!(WARN, "sources", "saving {}: {e}", p.display());
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Shared {
     pub statuses: Mutex<BTreeMap<String, SourceStatus>>,
     pub gauges: Mutex<BTreeMap<String, Vec<Gauge>>>,
+    open: Mutex<OpenFailures>,
 }
 
 impl Shared {
+    /// Keeps the open failures in `path` and loads what the previous controller left there.
+    pub fn load_open(&self, path: PathBuf) {
+        let mut o = lock(&self.open);
+        if let Ok(raw) = std::fs::read(&path) {
+            match serde_json::from_slice(&raw) {
+                Ok(l) => o.list = l,
+                Err(e) => crate::log!(WARN, "sources", "{}: {e}; ignoring", path.display()),
+            }
+        }
+        if !o.list.is_empty() {
+            crate::log!(INFO, "sources", "failures still open from before: {}", o.list.iter().map(|f| f.source.as_str()).collect::<Vec<_>>().join(", "));
+        }
+        o.path = Some(path);
+    }
+
+    /// Takes out the closing events due for sources that match `gone`: nothing checks them any more,
+    /// so nothing else would send them.
+    pub fn close_removed(&self, node: &str, gone: impl Fn(&str) -> bool) -> Vec<Event> {
+        let mut o = lock(&self.open);
+        let (due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut o.list).into_iter().partition(|f| gone(&f.source));
+        o.list = keep;
+        if !due.is_empty() {
+            o.save();
+        }
+        due.into_iter()
+            .map(|f| {
+                crate::log!(INFO, "sources", "{}: no longer checked; closing its open failure with {}", f.source, f.closes_with);
+                let ev = Event::new(&f.closes_with, &format!("/service-manager/{node}/{}", f.kind), Severity::Info)
+                    .node(node)
+                    .data(json!({ "source": f.source, "kind": f.kind, "reason": "no longer checked" }));
+                match &f.service {
+                    Some(s) => ev.service(s),
+                    None => ev,
+                }
+            })
+            .collect()
+    }
+
     pub fn forget(&self, id: &str) {
         lock(&self.statuses).remove(id);
         lock(&self.gauges).remove(id);
@@ -88,6 +159,28 @@ impl Ctx {
         Event::new(ty, &format!("/service-manager/{}/{}", self.node, self.kind), sev).node(&self.node)
     }
 
+    /// Remembers that a failure was reported which `closes_with` has to follow.
+    pub fn failure_opened(&self, closes_with: &str, service: Option<&str>) {
+        let mut o = lock(&self.shared.open);
+        if o.list.iter().any(|f| f.source == self.id && f.closes_with == closes_with) {
+            return;
+        }
+        o.list.push(OpenFailure { closes_with: closes_with.into(), source: self.id.clone(), kind: self.kind.clone(), service: service.map(Into::into) });
+        o.save();
+    }
+
+    /// Whether `closes_with` is due, possibly since an earlier controller run; it no longer is after this.
+    pub fn failure_closed(&self, closes_with: &str) -> bool {
+        let mut o = lock(&self.shared.open);
+        let n = o.list.len();
+        o.list.retain(|f| f.source != self.id || f.closes_with != closes_with);
+        let closed = o.list.len() < n;
+        if closed {
+            o.save();
+        }
+        closed
+    }
+
     pub fn send(&self, ev: Event) {
         crate::log!(INFO, "sources", "{}: event {} ({:?})", self.id, ev.ty, ev.severity);
         if self.emit.send(ev).is_err() {
@@ -96,15 +189,13 @@ impl Ctx {
     }
 
     pub fn ok(&self) {
-        let was_failing = {
+        {
             let mut st = lock(&self.shared.statuses);
             let Some(s) = st.get_mut(&self.id) else { return };
-            let was = s.state == "failing";
             s.state = "ok".into();
             s.last_ok_ms = Some(now_ms());
-            was
-        };
-        if was_failing {
+        }
+        if self.failure_closed("source.recovered") {
             crate::log!(INFO, "sources", "{}: recovered", self.id);
             self.send(self.event("source.recovered", Severity::Info).data(json!({ "source": self.id, "kind": self.kind })));
         }
@@ -123,6 +214,7 @@ impl Ctx {
         };
         if first {
             crate::log!(WARN, "sources", "{}: failing: {err}", self.id);
+            self.failure_opened("source.recovered", None);
             self.send(self.event("source.unavailable", Severity::Warning).data(json!({
                 "source": self.id, "kind": self.kind, "error": err,
             })));

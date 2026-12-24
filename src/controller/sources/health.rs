@@ -307,6 +307,16 @@ impl Check {
             let tr = m.observe(&outcome, now);
             (tr, before, m.state, m.consecutive_failures(), m.unhealthy_for_ms(now))
         };
+        // The first success of a new check also ends a failure reported before the controller (or
+        // the check, on a changed declaration) started over.
+        let tr = match (tr, after) {
+            (Some(Transition::Failed), _) => {
+                self.ctx.failure_opened("health.recovered", self.service.as_deref());
+                tr
+            }
+            (_, State::Healthy) if before != State::Healthy && self.ctx.failure_closed("health.recovered") => Some(Transition::Recovered),
+            _ => tr,
+        };
         if before != after {
             crate::log!(INFO, "health", "{}: {} -> {}", self.ctx.id, before.as_str(), after.as_str());
         }

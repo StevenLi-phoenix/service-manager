@@ -54,7 +54,7 @@ async fn run_async(cfg: Config, token: String) -> i32 {
     log!(INFO, "controller", "starting: node {}, hub {}, state {}, interval {} s, pid {}", cfg.node, cfg.hub, cfg.state_dir.display(), cfg.collect_interval_s, std::process::id());
     let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel();
     let (fr_tx, fr_rx) = tokio::sync::mpsc::unbounded_channel();
-    let sources = Sources::new(&cfg.node, ev_tx.clone());
+    let sources = Sources::new(&cfg.node, ev_tx.clone()).with_open_failures(cfg.state_dir.join("open_failures.json"));
     #[cfg(target_os = "macos")]
     let (ex_tx, mut ex_rx) = tokio::sync::mpsc::unbounded_channel();
     #[cfg(target_os = "macos")]
