@@ -190,7 +190,7 @@ trait Runtime {
 
 Phase 0 实测（[evidence/phase0-launchd.md](./evidence/phase0-launchd.md)）：`kickstart -k` 发 SIGTERM 并同步等待，超过 `ExitTimeOut` 后 SIGKILL 主进程；`launchctl kill` 只把信号发给主进程；launchd 对进程组的其余成员只补发一次 SIGTERM，不 SIGKILL——忽略 SIGTERM 的子进程会成为孤儿。`launch` 因此自己执行停止超时，并在启动时清理上一轮的遗留进程（§2.3）。
 
-**状态观察**（不轮询）：拿到作业 PID 后用 kqueue `EVFILT_PROC | NOTE_EXIT` 订阅退出；退出事件到达后执行一次 `launchctl print` 取新 PID、`runs`、`last exit code/reason`，生成 `service.crashed` / `restarted` / `stopped` 事件；另每 60 s 用一次 `launchctl list`（一次 exec 列出全部作业）兜底对账，覆盖 controller 自己重启期间错过的事件。`launchctl print` 的文本格式不是 API，解析要宽松，字段缺失时降级为 `unknown` 并让 `launchd` 源报告 failing，而不是猜。
+**状态观察**（不轮询）：拿到作业 PID 后用 kqueue `EVFILT_PROC | NOTE_EXIT` 订阅退出；退出事件到达后执行一次 `launchctl print` 取新 PID、`runs`、`last exit code/reason`，生成 `service.crashed` / `restarted` / `stopped` 事件；另每 60 s 用一次 `launchctl list`（一次 exec 列出全部作业）兜底对账，覆盖 controller 自己重启期间错过的事件；没有进程的服务再 `print` 一次比对 `runs`，启动后几秒内就退出、从没被看到 pid 的那些轮次由此计入崩溃。`launchctl print` 的文本格式不是 API，解析要宽松，字段缺失时降级为 `unknown` 并让 `launchd` 源报告 failing，而不是猜。
 
 **定时任务**：声明里有 `[schedule]` 的服务到点跑一次就退出，不保活。触发交给 launchd：controller 停着也照跑；睡眠错过的日历时间醒来后补跑一次；上一轮没结束就不起第二个。
 

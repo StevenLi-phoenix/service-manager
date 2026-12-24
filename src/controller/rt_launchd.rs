@@ -84,6 +84,36 @@ fn watch(core: &Core, id: &str, pid: i32) -> bool {
     }
 }
 
+/// A service that dies within seconds is relaunched after ThrottleInterval and dead again before
+/// anyone looks: no pid to watch, so no exit from kqueue. launchd's run count still shows those
+/// runs; they are reported as one exit (the last one) and each counts towards the crash loop.
+fn report_unseen_runs(core: &Core, id: &str, i: &PrintInfo) {
+    let (Some(obs), Some(now)) = (core.obs_of(id), i.runs) else { return };
+    // With a pid the exit is still to come from kqueue or the reconcile; a requested stop or restart
+    // reports its own outcome; a job's runs are in `last_run.json`.
+    if obs.pid.is_some() || obs.expect != Expect::Nothing || jobs::is_job(core, id) {
+        return;
+    }
+    let ended = now - i.pid.is_some() as i64;
+    core.with_obs(id, |o| o.runs = Some(ended));
+    // Fewer than before: the job was loaded again, which restarts the count.
+    let unseen = obs.runs.map_or(0, |before| ended - before);
+    if unseen <= 0 {
+        return;
+    }
+    let exit = exit_from_print(i, "exited");
+    log!(WARN, "launchd", "{id}: {unseen} run(s) started and ended unseen, the last with {}", exit.describe());
+    let tail = super::logs::tail_bytes(&core.cfg.service_logs(id).join("stderr.log"), 4096);
+    core.record_exits(id, exit, unseen as usize, C, tail);
+}
+
+/// Loads the job; launchd counts its runs from 0 again.
+async fn bootstrap(core: &Core, id: &str, plist: &std::path::Path) -> Result<(), String> {
+    core.lc.bootstrap(&core.cfg.label(id), plist).await?;
+    core.with_obs(id, |o| o.runs = Some(0));
+    Ok(())
+}
+
 /// Reads `launchctl print` and records a new pid if there is one.
 pub async fn refresh(core: &Rc<Core>, id: &str) -> Option<PrintInfo> {
     let label = core.cfg.label(id);
@@ -94,6 +124,9 @@ pub async fn refresh(core: &Rc<Core>, id: &str) -> Option<PrintInfo> {
             return None;
         }
     };
+    if let Some(i) = &info {
+        report_unseen_runs(core, id, i);
+    }
     let obs = core.obs_of(id)?;
     match &info {
         None => {
@@ -295,7 +328,8 @@ pub async fn reconcile(core: &Rc<Core>) {
                     core.record_exit(&id, exit.clone(), C, None);
                     jobs::finish(core, &id, obs.pid.map(|p| (p, &exit)));
                 }
-                if e.pid.is_some() && e.pid != core.obs_of(&id).and_then(|o| o.pid) {
+                let pid = core.obs_of(&id).and_then(|o| o.pid);
+                if (e.pid.is_some() && e.pid != pid) || (pid.is_none() && !jobs::is_job(core, &id)) {
                     refresh(core, &id).await;
                 } else if e.pid.is_none() && core.obs_of(&id).is_some_and(|o| o.pid.is_none() && o.state == "not-loaded") {
                     core.set_state(&id, idle(core, &id));
@@ -392,7 +426,7 @@ pub async fn apply(core: &Rc<Core>, spec: &ServiceSpec) -> OpResult {
         Desired::Running => {
             if info.is_none() {
                 core.lc.enable(&label).await?;
-                core.lc.bootstrap(&label, &plist_path).await?;
+                bootstrap(core, id, &plist_path).await?;
                 if job {
                     refresh(core, id).await;
                     "scheduled"
@@ -417,13 +451,15 @@ pub async fn apply(core: &Rc<Core>, spec: &ServiceSpec) -> OpResult {
                 }
                 wait_until_launchd_forgets(core, &label).await;
                 core.lc.enable(&label).await?;
-                core.lc.bootstrap(&label, &plist_path).await?;
+                bootstrap(core, id, &plist_path).await?;
                 if job {
                     core.with_obs(id, |o| o.expect = Expect::Nothing);
                     refresh(core, id).await;
                     "rescheduled"
                 } else {
                     wait_started(core, id, pid, Duration::from_secs(5)).await;
+                    // Still set if the new process never showed: its exits are not requested ones.
+                    core.with_obs(id, |o| o.expect = Expect::Nothing);
                     "reloaded"
                 }
             } else if job {
@@ -517,7 +553,7 @@ pub async fn start(core: &Rc<Core>, id: &str) -> OpResult {
         if !plist.exists() {
             return Err(OpError::error(format!("{} is missing; apply the service again", plist.display())));
         }
-        core.lc.bootstrap(&label, &plist).await?;
+        bootstrap(core, id, &plist).await?;
     }
     if jobs::is_job(core, id) {
         if info.is_none() {

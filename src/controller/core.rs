@@ -264,6 +264,11 @@ impl Core {
     /// crash_loop according to what we expected (architecture §10.1: `stopped` only for
     /// expected stops).
     pub fn record_exit(&self, id: &str, exit: Exit, component: &str, stderr_tail: Option<String>) {
+        self.record_exits(id, exit, 1, component, stderr_tail);
+    }
+
+    /// `record_exit` for `n` runs that ended since the last look, of which only the last exit is known.
+    pub fn record_exits(&self, id: &str, exit: Exit, n: usize, component: &str, stderr_tail: Option<String>) {
         let now = now_ms();
         let mut evs: Vec<(&str, Severity, Value)> = vec![];
         {
@@ -291,7 +296,8 @@ impl Core {
                     if exit.clean() {
                         evs.push(("service.exited", Severity::Info, base));
                     } else {
-                        o.crashes.push_back(now);
+                        // Bounded: beyond the threshold more entries say nothing new.
+                        o.crashes.extend(std::iter::repeat_n(now, n.clamp(1, 1000)));
                         while o.crashes.front().is_some_and(|t| now - t > CRASH_WINDOW_MS) {
                             o.crashes.pop_front();
                         }
