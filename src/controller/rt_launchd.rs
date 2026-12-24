@@ -593,7 +593,11 @@ pub async fn stop(core: &Rc<Core>, id: &str) -> OpResult {
             core.record_exit(id, Exit { reason: "stopped".into(), ..Default::default() }, C, None);
         }
     }
-    // A run that started since the last reconcile was never tracked: no exit will consume this.
+    // A run that started since the last reconcile was never tracked: no exit will consume this,
+    // and its result must not be taken for a failed run once the schedule is on again.
+    if pid.is_some() {
+        jobs::skip(core, id);
+    }
     forget_expected(core, id);
     reap_orphans(core, id);
     jobs::disarm(core, id);
@@ -623,7 +627,7 @@ pub async fn restart(core: &Rc<Core>, id: &str) -> OpResult {
     }
     let mut new = wait_started(core, id, Some(old), Duration::from_secs(spec.launchd.throttle_s as u64 + 3)).await;
     if new.is_none() {
-        core.lc.kickstart(&label).await?;
+        core.lc.kickstart(&label).await.inspect_err(|_| forget_expected(core, id))?;
         new = wait_started(core, id, Some(old), Duration::from_secs(5)).await;
     }
     match new {

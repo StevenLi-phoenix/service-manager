@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
-- 2026-12-24 16:50 — controller (launchd): a stop or restart that sees no exit (the run started since the last reconcile, or `bootout`/`kill` failed) no longer marks the next exit as requested; `job.failed`/`job.succeeded` of a scheduled job, or `service.crashed`, went unreported after it.
+- 2026-12-24 16:50 — controller (launchd): a stop or restart that sees no exit (the run started since the last reconcile, or `bootout`/`kill`/`kickstart` failed) no longer marks the next exit as requested; `job.failed`/`job.succeeded` of a scheduled job, or `service.crashed`, went unreported after it. The run a stop ended counts as handled, so enabling the schedule again never reports it as failed.
 - 2026-12-24 10:20 — tests: `deferred_body_is_not_built_before_connect` uses a closed loopback port; 192.0.2.1 is reachable behind a transparent proxy.
 - 2026-12-21 18:20 — controller (log source): a level the line states itself (`<timestamp> LEVEL ...`, or JSON `level`/`severity`) now decides the event in every `logs.format`; before, `plain` (the default) and `json` ignored it and graded by keyword, so factorio-bridge INFO lines with "Error" in the payload each became a `log.error` pushed to DSH (127 on 2026-12-21). Lines without a level (tracebacks, bare prints) are still graded by keyword. Timestamps with a numeric UTC offset are recognised too.
 - 2026-12-17 09:15 — controller (launchd): an apply that fails while converging (`stop.pre` refuses, `bootout`/`bootstrap` errors) puts the previous plist and launch.json back, so applying the same declaration again retries instead of reporting "unchanged".
