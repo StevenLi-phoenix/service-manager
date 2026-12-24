@@ -37,7 +37,7 @@ pub enum Expect {
 /// restarted controller can tell what changed while it was down).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Obs {
-    /// running | exited | not-loaded | crash-looping | unknown
+    /// running | exited | scheduled (job waiting for its next run) | not-loaded | crash-looping | unknown
     pub state: String,
     pub pid: Option<i32>,
     #[serde(default)]
@@ -47,6 +47,8 @@ pub struct Obs {
     pub started_at_ms: Option<i64>,
     #[serde(default)]
     pub container: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<super::jobs::JobObs>,
     #[serde(skip)]
     pub crashes: VecDeque<i64>,
     #[serde(skip)]
@@ -271,7 +273,7 @@ impl Core {
             o.pid = None;
             o.pid_start = 0;
             o.last_exit = Some(exit.describe());
-            o.state = "exited".into();
+            o.state = super::jobs::idle_state(&s.spec).into();
             let base = json!({"exit_code": exit.code, "signal": exit.signal, "reason": exit.reason, "runs": o.runs});
             match o.expect {
                 Expect::Stop => {
@@ -282,6 +284,8 @@ impl Core {
                 Expect::Nothing if s.spec.desired == Desired::Stopped => {
                     evs.push(("service.stopped", Severity::Info, base));
                 }
+                // A scheduled run ended: `jobs::finish` reports the result.
+                Expect::Nothing if s.spec.schedule.is_some() => {}
                 Expect::Nothing => {
                     o.after_unexpected_exit = true;
                     if exit.clean() {
@@ -390,12 +394,18 @@ impl Core {
                     Desired::Stopped => "stopped".into(),
                 },
                 runtime_state: if s.obs.state.is_empty() { "unknown".into() } else { s.obs.state.clone() },
-                health: sources.health(&s.spec.id),
+                health: match (&s.spec.schedule, &s.obs.job) {
+                    (Some(_), Some(j)) => j.health().into(),
+                    (Some(_), None) => "unknown".into(),
+                    (None, _) => sources.health(&s.spec.id),
+                },
                 pid: s.obs.pid.map(|p| p as i64),
-                restarts: s.obs.runs.map(|r| (r - 1).max(0)),
+                restarts: if s.spec.schedule.is_some() { None } else { s.obs.runs.map(|r| (r - 1).max(0)) },
                 last_exit: s.obs.last_exit.clone(),
                 started_at_ms: if s.obs.pid.is_some() { s.obs.started_at_ms } else { None },
                 spec_revision: Some(s.revision),
+                last_run_ms: s.obs.job.as_ref().and_then(|j| j.last_run_ms),
+                last_success_ms: s.obs.job.as_ref().and_then(|j| j.last_success_ms),
             })
             .collect();
         Snapshot { services, sources: sources.statuses() }

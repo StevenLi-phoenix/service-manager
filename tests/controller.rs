@@ -8,6 +8,8 @@
 //!   back, so applying the same declaration again reloads instead of reporting "unchanged".
 //! - `launchd_end_to_end` (macOS, #[ignore]): a real LaunchAgent with a temporary
 //!   `app.lishuyu.service-manager.p1test.<rand>` label: start, restart, stop, remove.
+//! - `scheduled_job_end_to_end` (macOS, #[ignore], ~2 min): a real job with `every_s = 60`: not run at load,
+//!   run now, a failed run, and a run launchd starts and ends between two reconciles.
 //!   Run with `cargo test --test controller -- --ignored`.
 
 mod controller_util;
@@ -320,4 +322,76 @@ fn failed_apply_is_retried() {
     let _ = job.kill();
     let _ = job.wait();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "loads a real LaunchAgent (temporary label); takes about 2 minutes"]
+fn scheduled_job_end_to_end() {
+    let id = format!("j{:x}", std::process::id());
+    let prefix = "app.lishuyu.service-manager.p1test";
+    let label = format!("{prefix}.{id}");
+    let hub = FakeHub::start();
+    let mut a = Controller::prepare(&format!("job-{id}"), &hub.url, &format!("label_prefix = \"{prefix}\"\nbin = \"{BIN}\"\n"));
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let uid = unsafe { libc::getuid() };
+            let _ = std::process::Command::new("/bin/launchctl").args(["bootout", &format!("gui/{uid}/{}", self.0)]).output();
+        }
+    }
+    let _cleanup = Cleanup(label);
+    a.spawn();
+    let spec = |code: i32| {
+        json!({
+            "id": id, "node": "test", "runtime": "launchd",
+            "exec": {"argv": ["/bin/sh", "-c", format!("echo run; echo why >&2; exit {code}")], "env": {"PATH": "/usr/bin:/bin"}},
+            "launchd": {"restart": "always", "throttle_s": 1, "stop_timeout_s": 5, "process_type": "Standard"},
+            "schedule": {"every_s": 60, "max_age_s": 3600},
+            "logs": {"gate": false},
+        })
+    };
+    let count = |ty: &str| hub.events().iter().filter(|e| e["type"] == ty && e["service"] == id.as_str()).count();
+    let status = || {
+        let g = hub.st.lock().unwrap();
+        g.pushes.iter().rev().find_map(|p| p["snapshot"]["services"].as_array()?.iter().find(|s| s["id"] == id.as_str()).cloned()).unwrap_or_default()
+    };
+    let wait_health = |want: &str| {
+        let t0 = std::time::Instant::now();
+        while status()["health"] != want {
+            assert!(t0.elapsed() < Duration::from_secs(10), "health never became {want}: {}", status());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    hub.command(1, json!({"kind": "apply_service", "spec": spec(0), "revision": 1}));
+    let r = hub.result(1, Duration::from_secs(20));
+    assert_eq!(r["output"]["result"]["action"], "scheduled", "{r}\n{}", a.log());
+    assert_eq!(count("service.started") + count("job.succeeded"), 0, "loading a job must not run it");
+
+    hub.command(2, json!({"kind": "start", "id": id}));
+    let r = hub.result(2, Duration::from_secs(20));
+    assert_eq!(r["status"], "ok", "{r}\n{}", a.log());
+    let ok = hub.wait_event("job.succeeded", &id, Duration::from_secs(20));
+    assert_eq!(ok["data"]["exit_code"], 0, "{ok}");
+    wait_health("healthy");
+    let st = status();
+    assert_eq!(st["runtime_state"], "scheduled", "{st}");
+    assert!(st["last_success_ms"].is_i64(), "{st}");
+
+    // Only argv changes: the loaded schedule stays, the next run (launchd's own) uses it and fails.
+    hub.command(3, json!({"kind": "apply_service", "spec": spec(3), "revision": 2}));
+    let r = hub.result(3, Duration::from_secs(20));
+    assert_eq!(r["output"]["result"]["action"], "updated for the next run", "{r}\n{}", a.log());
+    let bad = hub.wait_event("job.failed", &id, Duration::from_secs(150));
+    assert_eq!(bad["data"]["exit_code"], 3, "{bad}");
+    assert!(bad["data"]["untrusted"]["last_stderr"].as_str().unwrap().contains("why"), "{bad}");
+    wait_health("unhealthy");
+    assert_eq!(count("service.crashed") + count("service.crash_loop"), 0, "a failed run is not a crash");
+
+    hub.command(4, json!({"kind": "stop", "id": id}));
+    assert_eq!(hub.result(4, Duration::from_secs(20))["status"], "ok", "{}", a.log());
+    hub.wait_event("job.disabled", &id, Duration::from_secs(10));
+    hub.command(5, json!({"kind": "remove_service", "id": id}));
+    assert_eq!(hub.result(5, Duration::from_secs(20))["status"], "ok", "{}", a.log());
 }

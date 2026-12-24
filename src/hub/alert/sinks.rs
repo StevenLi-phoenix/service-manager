@@ -213,7 +213,7 @@ fn save_cursor(conn: &Connection, sink: &str, seq: i64) {
 // ---- filters ---------------------------------------------------------------------------------
 
 /// Facts that default alert rules turn into `alert.*`; they leave the hub only as alerts.
-const COVERED_BY_ALERTS: [&str; 7] = ["health.", "service.crashed", "node.offline", "node.online", "resource.", "source.unavailable", "source.recovered"];
+const COVERED_BY_ALERTS: [&str; 8] = ["health.", "job.", "service.crashed", "node.offline", "node.online", "resource.", "source.unavailable", "source.recovered"];
 
 /// Does this event leave the hub at all (DSH, and what the log sink records)?
 pub(crate) fn outbound(ev: &Event) -> bool {

@@ -58,6 +58,23 @@ pub struct LaunchSpec {
     /// ignores SIGTERM would otherwise survive as an orphan (Phase 0 experiment 1).
     #[serde(default)]
     pub stop_timeout_s: Option<u32>,
+    /// Scheduled job: record how the run ended in `last_run.json` (the controller polls, so a run
+    /// shorter than its poll interval is only visible there).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub job: bool,
+}
+
+/// `services/<id>/last_run.json`: result of a scheduled job's latest finished run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LastRun {
+    pub launch_pid: i32,
+    pub started_ms: i64,
+    pub ended_ms: i64,
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    /// Why the program never ran (missing secret, bad path, ...).
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// Default stop timeout, matching launchd's default `ExitTimeOut`.
@@ -97,16 +114,22 @@ fn config_err(msg: impl Into<String>) -> Error {
 }
 
 pub fn main(id: &str, print: bool) -> i32 {
-    match run(id, print) {
+    let mut job = None;
+    match run(id, print, &mut job) {
         Ok(code) => code,
         Err(e) => {
+            if let Some(started) = job {
+                write_last_run(id, started, Some(e.code), None, Some(e.msg.clone()));
+            }
             log!(ERROR, "launch", "{id}: {}", e.msg);
             e.code
         }
     }
 }
 
-fn run(id: &str, print: bool) -> Result<i32, Error> {
+/// `job` is set to the start time once this turns out to be a run of a scheduled job.
+fn run(id: &str, print: bool, job: &mut Option<i64>) -> Result<i32, Error> {
+    let started = util::now_ms();
     if !util::valid_id(id) {
         return Err(config_err(format!("invalid service id {id:?}")));
     }
@@ -118,6 +141,9 @@ fn run(id: &str, print: bool) -> Result<i32, Error> {
     let raw = read_private(&spec_path, false)?;
     let spec: LaunchSpec = serde_json::from_slice(&raw)
         .map_err(|e| config_err(format!("{}: {e}", spec_path.display())))?;
+    if spec.job && !print {
+        *job = Some(started);
+    }
     validate(&spec)?;
 
     let program = resolve_program(&spec)?;
@@ -173,7 +199,7 @@ fn run(id: &str, print: bool) -> Result<i32, Error> {
     let path = cstring(program.as_os_str().as_bytes().to_vec())?;
 
     let stop_timeout = spec.stop_timeout_s.unwrap_or(DEFAULT_STOP_TIMEOUT_S);
-    spawn_and_wait(id, &path, &argv, &envp, stop_timeout)
+    spawn_and_wait(id, &path, &argv, &envp, stop_timeout, *job)
 }
 
 /// If the previous run of this service left processes behind (its `launch` was SIGKILLed
@@ -222,18 +248,28 @@ fn write_run_record(id: &str, child: libc::pid_t) {
     let me = unsafe { libc::getpid() };
     let (Some(l), Some(c)) = (ident(me), ident(child)) else { return };
     let rec = RunRecord { version: 1, launch_pid: me, launch_start: l.start, child_pid: child, child_start: c.start };
+    write_state(id, "run.json", &serde_json::to_vec(&rec).unwrap_or_default());
+}
+
+fn write_last_run(id: &str, started_ms: i64, code: Option<i32>, signal: Option<i32>, error: Option<String>) {
+    let rec = LastRun { launch_pid: unsafe { libc::getpid() }, started_ms, ended_ms: util::now_ms(), code, signal, error };
+    write_state(id, "last_run.json", &serde_json::to_vec(&rec).unwrap_or_default());
+}
+
+/// Atomically replaces `services/<id>/<name>` (0600). Best effort: the service runs either way.
+fn write_state(id: &str, name: &str, body: &[u8]) {
     let dir = paths::service_dir(id);
-    let tmp = dir.join(format!(".run.json.{me}"));
+    let tmp = dir.join(format!(".{name}.{}", unsafe { libc::getpid() }));
     let res = (|| -> std::io::Result<()> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-        f.write_all(&serde_json::to_vec(&rec).unwrap_or_default())?;
-        std::fs::rename(&tmp, dir.join("run.json"))
+        f.write_all(body)?;
+        std::fs::rename(&tmp, dir.join(name))
     })();
     if let Err(e) = res {
         let _ = std::fs::remove_file(&tmp);
-        log!(WARN, "launch", "{id}: could not write run.json: {e}");
+        log!(WARN, "launch", "{id}: could not write {name}: {e}");
     }
 }
 
@@ -434,7 +470,7 @@ unsafe extern "C" {
     ) -> libc::c_int;
 }
 
-fn spawn_and_wait(id: &str, path: &CString, argv: &[CString], envp: &[CString], stop_timeout_s: u32) -> Result<i32, Error> {
+fn spawn_and_wait(id: &str, path: &CString, argv: &[CString], envp: &[CString], stop_timeout_s: u32, job: Option<i64>) -> Result<i32, Error> {
     let os_err = |what: &str, rc: libc::c_int| Error {
         code: EX_OSERR,
         msg: format!("{what}: {}", std::io::Error::from_raw_os_error(rc)),
@@ -513,7 +549,7 @@ fn spawn_and_wait(id: &str, path: &CString, argv: &[CString], envp: &[CString], 
                 let mut status: libc::c_int = 0;
                 let r = libc::waitpid(pid, &mut status, libc::WNOHANG);
                 if r == pid {
-                    return Ok(finish(id, pid, status));
+                    return Ok(finish(id, pid, status, job));
                 }
                 continue;
             }
@@ -532,7 +568,7 @@ fn spawn_and_wait(id: &str, path: &CString, argv: &[CString], envp: &[CString], 
                 // ESRCH: the child exited and its SIGCHLD is still queued; reap it now.
                 let mut status: libc::c_int = 0;
                 if libc::waitpid(pid, &mut status, libc::WNOHANG) == pid {
-                    return Ok(finish(id, pid, status));
+                    return Ok(finish(id, pid, status, job));
                 }
             }
         }
@@ -540,7 +576,12 @@ fn spawn_and_wait(id: &str, path: &CString, argv: &[CString], envp: &[CString], 
 }
 
 /// Exit the way the child did, so launchd records the same exit code or signal.
-fn finish(id: &str, pid: libc::pid_t, status: libc::c_int) -> i32 {
+fn finish(id: &str, pid: libc::pid_t, status: libc::c_int, job: Option<i64>) -> i32 {
+    if let Some(started) = job {
+        let code = libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status));
+        let signal = libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status));
+        write_last_run(id, started, code, signal, None);
+    }
     if libc::WIFEXITED(status) {
         let code = libc::WEXITSTATUS(status);
         log!(INFO, "launch", "{id}: pid {pid} exited with status {code}");
@@ -577,6 +618,7 @@ mod tests {
             env: BTreeMap::new(),
             secrets: vec![],
             stop_timeout_s: None,
+            job: false,
         }
     }
 

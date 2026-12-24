@@ -108,9 +108,14 @@ fn print_nodes(nodes: &[Value]) {
 }
 
 fn print_services(svcs: &[Value]) {
-    let mut t = Table::new(&["service", "node", "desired", "runtime", "health", "restarts", "pid"]);
+    let jobs = svcs.iter().any(|s| s["schedule"].is_object());
+    let mut head = vec!["service", "node", "desired", "runtime", "health", "restarts", "pid"];
+    if jobs {
+        head.push("last success");
+    }
+    let mut t = Table::new(&head);
     for s in svcs {
-        t.row(vec![
+        let mut row = vec![
             field(s, &["id"]),
             field(s, &["node"]),
             field(s, &["desired"]),
@@ -118,7 +123,11 @@ fn print_services(svcs: &[Value]) {
             field(s, &["health"]),
             field(s, &["restarts"]),
             field(s, &["pid"]),
-        ]);
+        ];
+        if jobs {
+            row.push(s["last_success_ms"].as_i64().map(crate::util::rfc3339).unwrap_or_else(|| "-".into()));
+        }
+        t.row(row);
     }
     if t.is_empty() {
         println!("no services");
