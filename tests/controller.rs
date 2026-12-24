@@ -6,6 +6,10 @@
 //!   columns and a snapshot. launchctl is replaced by /usr/bin/true, so nothing is loaded.
 //! - `failed_apply_is_retried` (macOS): a reload refused by `stop.pre` puts the previous plist
 //!   back, so applying the same declaration again reloads instead of reporting "unchanged".
+//! - `crashes_between_two_looks_are_reported` (macOS, fake launchctl): runs that only launchd's run
+//!   count shows still give `service.crashed` and `service.crash_loop`.
+//! - `crash_loop_end_to_end` (macOS, #[ignore], ~2.5 min): the same with a real LaunchAgent and the
+//!   default throttle.
 //! - `launchd_end_to_end` (macOS, #[ignore]): a real LaunchAgent with a temporary
 //!   `app.lishuyu.service-manager.p1test.<rand>` label: start, restart, stop, remove.
 //! - `scheduled_job_end_to_end` (macOS, #[ignore], ~2 min): a real job with `every_s = 60`: not run at load,
@@ -322,6 +326,83 @@ fn failed_apply_is_retried() {
     let _ = job.kill();
     let _ = job.wait();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A service that dies right after every (throttled) relaunch: launchd has no pid when asked, and no
+/// exit reaches kqueue because the pid was never seen.
+#[cfg(target_os = "macos")]
+#[test]
+fn crashes_between_two_looks_are_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let hub = FakeHub::start();
+    let dir = std::env::temp_dir().join(format!("sm-unseen-crash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = dir.display();
+    let lc = dir.join("launchctl");
+    // Loaded once `runs` exists; `runs` is launchd's count, there is never a pid.
+    std::fs::write(
+        &lc,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in\n print) [ -f {d}/runs ] || exit 113; printf 'x = {{\\n\\tstate = spawn scheduled\\n\\truns = %s\\n\\tlast exit code = 78\\n}}\\n' \"$(cat {d}/runs)\";;\n list) printf 'PID\\tStatus\\tLabel\\n-\\t78\\tapp.lishuyu.service-manager.websvc\\n';;\n bootstrap) echo 1 > {d}/runs;;\nesac\nexit 0\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&lc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut a = Controller::prepare("unseen-crash", &hub.url, &format!("launchctl = \"{}\"\nbin = \"/opt/sm/service-manager\"\n", lc.display()));
+    a.spawn();
+    let spec = json!({
+        "id": "websvc", "node": "test", "runtime": "launchd",
+        "exec": {"argv": ["/bin/sleep", "60"], "env": {"PATH": "/usr/bin:/bin"}},
+        "logs": {"gate": false},
+    });
+    // The very first run is over before the controller sees it.
+    hub.command(1, json!({"kind": "apply_service", "spec": spec, "revision": 1}));
+    let crashed = hub.wait_event("service.crashed", "websvc", Duration::from_secs(20));
+    assert_eq!(crashed["data"]["exit_code"], 78, "{crashed}");
+    // launchd keeps relaunching it between two reconciles.
+    hub.result(1, Duration::from_secs(20));
+    std::fs::write(dir.join("runs"), "7").unwrap();
+    let looping = hub.wait_event("service.crash_loop", "websvc", Duration::from_secs(80));
+    assert_eq!(looping["data"]["crashes_10m"], 7, "{looping}");
+    let n = hub.events().iter().filter(|e| e["type"] == "service.crashed").count();
+    assert_eq!(n, 2, "one event per look, not per run");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "loads a real LaunchAgent (temporary label); takes about 2.5 minutes"]
+fn crash_loop_end_to_end() {
+    let id = format!("c{:x}", std::process::id());
+    let prefix = "app.lishuyu.service-manager.p1test";
+    let hub = FakeHub::start();
+    let mut a = Controller::prepare(&format!("loop-{id}"), &hub.url, &format!("label_prefix = \"{prefix}\"\nbin = \"{BIN}\"\n"));
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let uid = unsafe { libc::getuid() };
+            let _ = std::process::Command::new("/bin/launchctl").args(["bootout", &format!("gui/{uid}/{}", self.0)]).output();
+        }
+    }
+    let _cleanup = Cleanup(format!("{prefix}.{id}"));
+    a.spawn();
+    let spec = json!({
+        "id": id, "node": "test", "runtime": "launchd",
+        "exec": {"argv": ["/bin/sh", "-c", "sleep 0.2; exit 1"], "env": {"PATH": "/usr/bin:/bin"}},
+        "logs": {"gate": false},
+    });
+    hub.command(1, json!({"kind": "apply_service", "spec": spec, "revision": 1}));
+    // The hub's crash-loop alert needs 3 `service.crashed` in 10 min.
+    let t0 = std::time::Instant::now();
+    let count = |ty: &str| hub.events().iter().filter(|e| e["type"] == ty && e["service"] == id.as_str()).count();
+    while count("service.crashed") < 3 || count("service.crash_loop") < 1 {
+        assert!(t0.elapsed() < Duration::from_secs(200), "{} crashed, {} crash_loop\n{}", count("service.crashed"), count("service.crash_loop"), a.log());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    eprintln!("crash loop reported after {} s", t0.elapsed().as_secs());
+    hub.command(2, json!({"kind": "remove_service", "id": id}));
+    assert_eq!(hub.result(2, Duration::from_secs(30))["status"], "ok", "{}", a.log());
 }
 
 #[cfg(target_os = "macos")]

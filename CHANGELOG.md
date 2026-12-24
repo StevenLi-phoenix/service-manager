@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- 2026-12-24 17:45 — controller (launchd): a service that dies within seconds of every relaunch is reported again. Its pid was gone before anyone looked, so after the first `service.crashed` the crash loop went unseen and the `crash-loop` alert never fired (60 runs in 10 min, 1 event); launchd's run count now shows the missed runs, at each check after an exit and every 60 s.
 - 2026-12-24 10:20 — tests: `deferred_body_is_not_built_before_connect` uses a closed loopback port; 192.0.2.1 is reachable behind a transparent proxy.
 - 2026-12-21 18:20 — controller (log source): a level the line states itself (`<timestamp> LEVEL ...`, or JSON `level`/`severity`) now decides the event in every `logs.format`; before, `plain` (the default) and `json` ignored it and graded by keyword, so factorio-bridge INFO lines with "Error" in the payload each became a `log.error` pushed to DSH (127 on 2026-12-21). Lines without a level (tracebacks, bare prints) are still graded by keyword. Timestamps with a numeric UTC offset are recognised too.
 - 2026-12-17 09:15 — controller (launchd): an apply that fails while converging (`stop.pre` refuses, `bootout`/`bootstrap` errors) puts the previous plist and launch.json back, so applying the same declaration again retries instead of reporting "unchanged".
