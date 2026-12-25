@@ -13,7 +13,6 @@
 | [docs/assessment.md](./docs/assessment.md) | 现状：AMS 做了什么、三台主机上分散的监控、架构问题、哪些复用 / 替换 / 移除 |
 | [docs/architecture.md](./docs/architecture.md) | 目标架构：`service-manager controller` / `hub` / `launch`、TCC/FDA 授权、资源模型、运行时、指标、存储、信息源、告警、给 AI agent 的事件 API、安全、资源预算 |
 | [docs/plan.md](./docs/plan.md) | 一次切换的策略、行为对齐清单、带可测验收标准的分阶段计划、基准方法、待决事项 |
-| [docs/survey/](./docs/survey/) | 设计所依据的主机只读盘点（mini、server、phm、openwrt） |
 | [docs/research/](./docs/research/) | 平台能力调研（附来源）：macOS 无 sudo 的指标与 launchd、Linux/Docker、Rust 技术栈与现成方案 |
 | [docs/evidence/](./docs/evidence/) | 各阶段验收的实测证据（命令、数字、结论） |
 

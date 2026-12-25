@@ -7,9 +7,9 @@
 | 来源 | 内容 | 时间 |
 |---|---|---|
 | AMS 仓库 `StevenLi-phoenix/agent-managed-services` | `main` @ `ec9baac`（2.1.0 之后），README、`docs/`、`docs/design/DECISIONS.md` D1–D39、`src/ams/`、`tools/warn/` | 2026-12-13 克隆 |
-| mini 只读盘点 | [survey/mini.md](./survey/mini.md) | 2026-12-13 02:35 UTC |
-| server 只读盘点 | [survey/server.md](./survey/server.md) | 2026-12-13 02:35 UTC |
-| phm 只读盘点 | [survey/phm.md](./survey/phm.md) | 2026-12-13 02:30 UTC |
+| mini 只读盘点 | mini 只读盘点（未公开） | 2026-12-13 02:35 UTC |
+| server 只读盘点 | server 只读盘点（未公开） | 2026-12-13 02:35 UTC |
+| phm 只读盘点 | phm 只读盘点（未公开） | 2026-12-13 02:30 UTC |
 | 平台能力调研 | [research/macos.md](./research/macos.md)、[research/linux.md](./research/linux.md)、[research/stack.md](./research/stack.md) | 2026-12-12 |
 
 盘点全程只读，没有改动任何主机。标"推断"的结论没有实测。
@@ -27,7 +27,7 @@
 | 现有监控 | AMS escalation journal、intake、journal-gate、两份 ams-watch、disk-watch 规则 | `health.sh`（1 min timer）、disk-watch 容器、host-services-tick（inactive）、fan-curve | `warn@` OnFailure（core/caddy/tailscaled/tinyproxy）、corectl 插件健康、do-agent |
 | 登录/重启 | 自动登录 lishuyu，FileVault 关闭，`pmset autorestart 0` | 开机自启 | 开机自启 |
 
-另有 NY 的 OpenWrt 路由器 `openwrt`（Phicomm N1，4 × A53，1.8 GiB，可用 1.3 GiB，已运行 277 天，负载 0.0x，外接 115 GB USB 盘），现在只跑 dnsmasq、hostapd、Tailscale exit node，并正在部署 llmgateway；它是 hub 的落点，盘点见 [survey/openwrt.md](./survey/openwrt.md)。
+另有 NY 的 OpenWrt 路由器 `openwrt`（Phicomm N1，4 × A53，1.8 GiB，可用 1.3 GiB，已运行 277 天，负载 0.0x，外接 115 GB USB 盘），现在只跑 dnsmasq、hostapd、Tailscale exit node，并正在部署 llmgateway；它是 hub 的落点，盘点见 openwrt 只读盘点（未公开）。
 
 两点盘点时正在发生的事，影响迁移时机：
 
@@ -49,7 +49,7 @@ AMS 是一个 Python 3.12、纯标准库的 rootless 监管器（supervisor）�
 | `ams watch` | ops/ ~2k 行 | 主机级 watcher：launchd 作业、探针、日志、Tailscale Services；规则选择的有限修复（cooldown、日/小时上限、freeze、烤肉 daemon 永不 kickstart） | 是，两份并存（见 §3） |
 | `ams watch journal` | ops/journal.py | journal 的门禁：按 `(level,msg,src)` 签名，新出现 / 12 h 后复发 / 抖动才输出一行 | 是，经 journal-gate（node 包装）推到 DSH `/hooks/events` |
 
-mini 上 16 个 AMS 服务的明细（argv、端口、健康检查、重启策略、停止超时、是否要读 MiniSSD）见 [survey/mini.md §2](./survey/mini.md)。要点：全部裸进程，无 cgroup、无限额、无 `depends_on`；合计约 0.9 GB RSS；7 个服务要读外置盘 MiniSSD（靠 `tcc-host` 持有的完全磁盘访问）；`kaorou-daemon` 停止要排空，超时 14400 s。
+mini 上 16 个 AMS 服务的明细（argv、端口、健康检查、重启策略、停止超时、是否要读 MiniSSD）见 mini 只读盘点 §2（未公开）。要点：全部裸进程，无 cgroup、无限额、无 `depends_on`；合计约 0.9 GB RSS；7 个服务要读外置盘 MiniSSD（靠 `tcc-host` 持有的完全磁盘访问）；`kaorou-daemon` 停止要排空，超时 14400 s。
 
 ## 3. 现有监控与告警组件
 

@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Removed
+
+- 2026-12-25 14:35 — docs: the host surveys (`docs/survey/`) are kept in a private repository.
+
 ### Fixed
 
 - 2026-12-24 10:20 — tests: `deferred_body_is_not_built_before_connect` uses a closed loopback port; 192.0.2.1 is reachable behind a transparent proxy.

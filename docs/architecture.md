@@ -575,7 +575,7 @@ CloudEvents 1.0.2，structured JSON 模式；按规范手写约 30 行 serde 结
 | hub | 事件摄入 | ≥ 2,000 条/s 持续 |
 | hub | 查询 p95 | 24 h 单序列 ≤ 200 ms；7 d ≤ 500 ms |
 
-对照（mini 现状，[survey/mini.md](./survey/mini.md)）：管理与告警面本身约占 266 MB RSS（harness 34、ams-watch 服务 41、intake 29、journal-gate 102、ams-log-rotate 20、LaunchAgent 版 ams-watch 约 40），空转的 colima VM 另占约 0.25 GB。service-manager controller 替代前者后，mini 至少腾出 240 MB。
+对照（mini 现状，mini 只读盘点（未公开））：管理与告警面本身约占 266 MB RSS（harness 34、ams-watch 服务 41、intake 29、journal-gate 102、ams-log-rotate 20、LaunchAgent 版 ams-watch 约 40），空转的 colima VM 另占约 0.25 GB。service-manager controller 替代前者后，mini 至少腾出 240 MB。
 
 ## 16. 被否决的备选方案
 
