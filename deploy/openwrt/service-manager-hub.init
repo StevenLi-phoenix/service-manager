@@ -26,8 +26,8 @@ start_service() {
 	procd_set_param command "$BIN" hub --data "$DATA_DIR" \
 		--listen "127.0.0.1:$PORT" --listen "$TAILNET_IP:$PORT" --sinks "$SINKS"
 	procd_set_param env SERVICE_MANAGER_STATE_DIR="$DATA_DIR" SERVICE_MANAGER_LOG=info
-	# threshold 3600 s, 5 s between restarts, retry forever (binding the tailnet IP fails
-	# until tailscaled is up after boot)
+	# threshold 3600 s, 5 s between restarts, retry forever. The tailnet IP appears only once
+	# tailscaled (START=99) is up; the hub retries that listener itself.
 	procd_set_param respawn 3600 5 0
 	procd_set_param stdout 1
 	procd_set_param stderr 1
