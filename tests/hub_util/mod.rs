@@ -17,6 +17,8 @@ pub struct Hub {
     child: Option<Child>,
     pub port: u16,
     pub dir: PathBuf,
+    /// Listen addresses besides 127.0.0.1:<port>.
+    extra: Vec<String>,
 }
 
 fn free_port() -> u16 {
@@ -32,10 +34,15 @@ pub struct Resp {
 
 impl Hub {
     pub fn start(name: &str) -> Hub {
+        Hub::start_listening(name, &[])
+    }
+
+    /// Like `start`, with more `--listen` addresses.
+    pub fn start_listening(name: &str, extra: &[&str]) -> Hub {
         let dir = std::env::temp_dir().join(format!("sm-hub-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut h = Hub { child: None, port: 0, dir };
+        let mut h = Hub { child: None, port: 0, dir, extra: extra.iter().map(|s| s.to_string()).collect() };
         h.spawn();
         h
     }
@@ -46,6 +53,7 @@ impl Hub {
         let child = Command::new(BIN)
             .args(["hub", "--listen", &format!("127.0.0.1:{}", self.port), "--data"])
             .arg(self.dir.join("data"))
+            .args(self.extra.iter().flat_map(|a| ["--listen", a.as_str()]))
             .env("SERVICE_MANAGER_LOG", "debug")
             .env("SERVICE_MANAGER_STATE_DIR", self.dir.join("state"))
             .stdout(Stdio::null())
@@ -72,18 +80,23 @@ impl Hub {
     }
 
     pub fn stop(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
-            let t0 = Instant::now();
-            while t0.elapsed() < Duration::from_secs(10) {
-                if c.try_wait().unwrap().is_some() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(20));
+        self.stop_code();
+    }
+
+    /// SIGTERM and the exit code; None when it did not exit within 10 s (it is killed then) or was not running.
+    pub fn stop_code(&mut self) -> Option<i32> {
+        let mut c = self.child.take()?;
+        unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(10) {
+            if let Some(st) = c.try_wait().unwrap() {
+                return st.code();
             }
-            let _ = c.kill();
-            let _ = c.wait();
+            std::thread::sleep(Duration::from_millis(20));
         }
+        let _ = c.kill();
+        let _ = c.wait();
+        None
     }
 
     pub fn log(&self) -> String {

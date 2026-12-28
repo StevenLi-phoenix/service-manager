@@ -15,13 +15,15 @@
 //! - `AlertEngine` lives behind the hub's `std::sync::Mutex` (axum needs `Send`), so it must be `Send`.
 //!
 //! hub-core layout: `core` (state, ingestion, commands, declarations), `db` (hub.db schema and
-//! queries; also `hub_meta` and `frame_columns`), `api` (HTTP), `auth` (tokens and scopes).
+//! queries; also `hub_meta` and `frame_columns`), `api` (HTTP), `auth` (tokens and scopes),
+//! `listen` (listeners, bind retries).
 
 pub mod alert;
 mod api;
 mod auth;
 mod core;
 mod db;
+mod listen;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -43,7 +45,8 @@ USAGE:
     service-manager hub token list [--json] [--data DIR]
     service-manager hub token revoke <id|name> [--data DIR]
 
-Defaults: listen on 127.0.0.1:8790 and the node's tailnet IPv4 (port 8790); data in <state>/hub;
+Defaults: listen on 127.0.0.1:8790 and the node's tailnet IPv4 (port 8790); an address that
+cannot be bound yet is retried while the others serve; data in <state>/hub;
 sinks `log`; retention as shown (any subset of keys may be given to --keep).
 Scopes: admin, read, events, logs, processes, operate[:id,...], deploy[:id,...], ingest:<source>, node:<name>.
 ";
@@ -194,23 +197,7 @@ async fn serve(cfg: core::Config) -> i32 {
     tokio::spawn(ticker(hub.clone(), cfg.flush_ms));
     tokio::spawn(retention(hub.clone()));
     let app = api::router(hub.clone());
-    let mut bound = 0;
-    for addr in &cfg.listen {
-        match tokio::net::TcpListener::bind(addr).await {
-            Ok(l) => {
-                let local = l.local_addr().map(|a| a.to_string()).unwrap_or_default();
-                log!(INFO, "hub", "listening on {local}");
-                bound += 1;
-                let app = app.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = axum::serve(l, app).await {
-                        log!(ERROR, "hub", "server on {local}: {e}");
-                    }
-                });
-            }
-            Err(e) => log!(if addr.ip().is_loopback() { ERROR } else { WARN }, "hub", "bind {addr}: {e}"),
-        }
-    }
+    let bound = listen::start(&cfg.listen, app, listen::Retry::default()).await;
     if bound == 0 {
         log!(ERROR, "hub", "no listener could be bound");
         return 1;

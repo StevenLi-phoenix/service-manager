@@ -359,3 +359,26 @@ fn command_result_of_logs_needs_the_logs_scope() {
     assert_eq!(r.status, 200, "{}", r.raw);
     assert!(r.raw.contains("PRIVATE_LOG_LINE"));
 }
+
+#[test]
+fn listener_that_fails_at_start_is_retried() {
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let late = held.local_addr().unwrap();
+    let mut h = Hub::start_listening("listen-retry", &[&late.to_string()]);
+    assert!(h.log().contains(&format!("bind {late}:")), "{}", h.log());
+    drop(held);
+    let t0 = std::time::Instant::now();
+    while std::net::TcpStream::connect(late).is_err() {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(15), "never bound; log:\n{}", h.log());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(h.req("GET", "/healthz", None, None).status, 200);
+    h.stop();
+}
+
+#[test]
+fn stops_cleanly_while_a_listener_is_pending() {
+    // TEST-NET-1: not an address of this machine.
+    let mut h = Hub::start_listening("listen-pending", &["192.0.2.1:8790"]);
+    assert_eq!(h.stop_code(), Some(0), "{}", h.log());
+}
